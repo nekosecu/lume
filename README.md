@@ -4,11 +4,12 @@
 
 I wanted a light, good-looking launcher for my own TV stick, with a screensaver that reacts to music. This is it.
 
-![Ribbons of light moving with the music](docs/music.jpg)
+![Ribbons of light moving with the music](docs/music.webp)
 
-| Apps only | Clock |
+| | |
 |---|---|
-| ![Home with apps only](docs/apps.jpg) | ![Clock screensaver](docs/clock.jpg) |
+| ![Music](docs/music-1.jpg) | ![Music](docs/music-2.jpg) |
+| ![Clock](docs/clock.jpg) | ![Apps only](docs/apps.jpg) |
 
 ## What it does
 
