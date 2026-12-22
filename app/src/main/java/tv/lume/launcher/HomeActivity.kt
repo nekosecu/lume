@@ -265,7 +265,7 @@ class HomeActivity : Activity(), RowsPage.Listener {
             titles(R.string.popular_series, Title.Type.SERIES, Source.Kind.POPULAR),
             titles(R.string.new_movies, Title.Type.MOVIE, Source.Kind.NEW),
             titles(R.string.new_series, Title.Type.SERIES, Source.Kind.NEW),
-        ) else listOf(pins(null)).filter { it.items.isNotEmpty() } + sections()
+        ) else listOf(pins(null)).filter { it.items.isNotEmpty() } + sections(Apps.pins(this))
         Tab.MOVIES -> library(Title.Type.MOVIE)
         Tab.SERIES -> library(Title.Type.SERIES)
         Tab.APPS -> sections()
@@ -274,7 +274,8 @@ class HomeActivity : Activity(), RowsPage.Listener {
 
     private fun pins(last: Item?) = Row(PINS, getString(R.string.your_apps), Apps.pinned(this).map { Item.App(it) } + listOfNotNull(last), hint = getString(R.string.hold_ok))
 
-    private fun sections(): List<Row> = Apps.visible(this).let { apps ->
+    /** All apps by kind, but for those [above] already: no app stands twice on one screen. */
+    private fun sections(above: List<String> = emptyList()): List<Row> = Apps.visible(this).filter { it.pkg !in above }.let { apps ->
         AppKind.entries.flatMap { kind ->
             apps.filter { it.kind == kind }.chunked(m.columns).mapIndexed { i, line -> Row("${kind.name}-$i", getString(kind.title).takeIf { i == 0 }, line.map { Item.App(it) }, tiles = true) }
         }
