@@ -1,7 +1,5 @@
 # Lume
 
-[По-русски](README.ru.md)
-
 I wanted a light, good-looking launcher for my own TV stick, with a screensaver that reacts to music. This is it.
 
 ![Ribbons of light moving with the music](docs/music.webp)
@@ -57,11 +55,10 @@ While music plays, a button with the song appears at the top of Home and opens t
 Posters and search use Cinemeta (`strem.io`, `metahub.space`), or TMDB if you enter your own free key, for example for
 Russian titles. With apps only, nothing is requested. A song's cover is downloaded if the player gives only a link to it.
 
-## Good to know
+## If it won't install
 
-- HDRezka is a plain tile: it doesn't accept a title from other apps.
-- `resources.arsc ... uncompressed and aligned` during install means one of the TV's own overlays is badly packed. Build with
-  `-Plume.targetSdk=29` to get around it.
+If the install fails with `resources.arsc ... uncompressed and aligned`, one of the TV's own overlays is badly packed.
+Build with `-Plume.targetSdk=29` to get around it.
 
 ## Build
 
