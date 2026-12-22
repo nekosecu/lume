@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: plays a made-up track to try the screensaver on. -->
+        <activity android:name=".TryItActivity" android:exported="true" />
+    </application>
+</manifest>

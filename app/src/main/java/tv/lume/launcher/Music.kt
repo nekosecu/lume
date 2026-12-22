@@ -1,0 +1,202 @@
+package tv.lume.launcher
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadata
+import android.media.audiofx.Visualizer
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import kotlin.math.hypot
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
+
+/** Android shows what is playing only to apps with notification access. That is all this is for: it reads none. */
+class MusicAccess : NotificationListenerService()
+
+class Track(val title: String, val artist: String, val art: Bitmap?, val duration: Long)
+
+/** What is playing in any app right now. Main thread only. */
+class Music(private val context: Context, private val onChange: () -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val manager = context.getSystemService(MediaSessionManager::class.java)
+    private val me = ComponentName(context, MusicAccess::class.java)
+    private var controller: MediaController? = null
+    private var request: Images.Request? = null
+
+    var track: Track? = null
+        private set
+    /** On its way to the next song counts as playing. */
+    val playing get() = controller?.playbackState?.state in BUSY
+    val paused get() = controller?.playbackState?.state == PlaybackState.STATE_PAUSED
+
+    val position: Long get() {
+        val state = controller?.playbackState ?: return 0
+        val since = if (state.state == PlaybackState.STATE_PLAYING) ((SystemClock.elapsedRealtime() - state.lastPositionUpdateTime) * state.playbackSpeed).toLong() else 0
+        return state.position + since
+    }
+
+    // ---- What the remote may ask of the player. False when the player doesn't offer it. ----
+
+    private fun ask(vararg actions: Long, order: MediaController.TransportControls.() -> Unit): Boolean {
+        val c = controller ?: return false
+        val offered = c.playbackState?.actions ?: 0
+        if (actions.none { offered and it != 0L }) return false
+        c.transportControls.order()
+        return true
+    }
+    fun next() = ask(PlaybackState.ACTION_SKIP_TO_NEXT) { skipToNext() }
+    fun previous() = ask(PlaybackState.ACTION_SKIP_TO_PREVIOUS) { skipToPrevious() }
+    fun pause() = ask(PlaybackState.ACTION_PAUSE, PlaybackState.ACTION_PLAY_PAUSE) { pause() }
+    fun play() = ask(PlaybackState.ACTION_PLAY, PlaybackState.ACTION_PLAY_PAUSE) { play() }
+    fun seek(to: Long) = ask(PlaybackState.ACTION_SEEK_TO) { seekTo(to) }
+    val seekable get() = (track?.duration ?: 0) > 0 && (controller?.playbackState?.actions ?: 0) and PlaybackState.ACTION_SEEK_TO != 0L
+
+    private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { choose(it.orEmpty()) }
+    private val changes = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = read()
+        override fun onPlaybackStateChanged(state: PlaybackState?) { if (!playing) again() else onChange() }
+        override fun onSessionDestroyed() = again()
+    }
+
+    fun start() {
+        if (!allowed(context)) return
+        runCatching { manager.addOnActiveSessionsChangedListener(sessions, me, main); again() }
+    }
+
+    fun stop() {
+        runCatching { manager.removeOnActiveSessionsChangedListener(sessions) }
+        controller?.unregisterCallback(changes)
+        controller = null
+        request?.cancel()
+    }
+
+    private fun again() = choose(runCatching { manager.getActiveSessions(me) }.getOrDefault(emptyList()))
+
+    private fun choose(all: List<MediaController>) {
+        val next = all.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: all.firstOrNull { it.sessionToken == controller?.sessionToken } ?: all.firstOrNull()
+        if (next?.sessionToken != controller?.sessionToken) {
+            controller?.unregisterCallback(changes)
+            controller = next
+            next?.registerCallback(changes, main)
+        }
+        read()
+    }
+
+    private fun read() {
+        request?.cancel()
+        val data = controller?.metadata
+        fun text(vararg keys: String) = keys.firstNotNullOfOrNull { k -> data?.getText(k)?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        val title = text(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, MediaMetadata.METADATA_KEY_TITLE)
+        if (data == null || title.isEmpty()) { track = null; return onChange() }
+        val artist = text(MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        val length = data.getLong(MediaMetadata.METADATA_KEY_DURATION)
+        // Some players publish the cover under a key of their own, which only the summary finds.
+        val ready = listOf(MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON).firstNotNullOfOrNull { data.getBitmap(it) }
+            ?: data.description.iconBitmap
+        val before = track
+        val same = before != null && before.title == title && before.artist == artist
+        track = Track(title, artist, ready ?: before?.art?.takeIf { same }, length)
+        onChange()
+        if (ready != null || track?.art != null) return
+        val link = text(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+            .ifEmpty { data.description.iconUri?.toString().orEmpty() }.replaceFirst("http://", "https://")
+        fun got(art: Bitmap) { if (track?.title == title) { track = Track(title, artist, art, length); onChange() } }
+        if (link.startsWith("https://")) request = Images.load(link, 640) { got(it) }
+        else if (link.startsWith("content://")) Thread {
+            val art = runCatching { context.contentResolver.openInputStream(Uri.parse(link)).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            if (art != null) main.post { got(art) }
+        }.start()
+    }
+
+    companion object {
+        private val BUSY = setOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING, PlaybackState.STATE_SKIPPING_TO_NEXT, PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+            PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM, PlaybackState.STATE_FAST_FORWARDING, PlaybackState.STATE_REWINDING)
+        fun allowed(context: Context) = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+            .split(':').any { ComponentName.unflattenFromString(it) == ComponentName(context, MusicAccess::class.java) }
+    }
+}
+
+/** How loud each part of the sound is, low notes first, 0 to 1. */
+object Bands {
+    fun from(fft: ByteArray, count: Int): FloatArray {
+        val bins = fft.size / 2
+        // Equal steps in pitch, not in hertz, up to about 16 kHz; each band at least one bin.
+        val top = bins * 0.68
+        fun edge(i: Int) = maxOf(top.pow(i.toDouble() / count).toInt(), i + 1).coerceAtMost(bins - 1)
+        return FloatArray(count) { i ->
+            var peak = 0f
+            for (k in edge(i)..maxOf(edge(i), edge(i + 1) - 1)) peak = maxOf(peak, hypot(fft[2 * k].toFloat(), fft[2 * k + 1].toFloat()))
+            // High notes carry less energy; lifted, or the right side would lie still.
+            val decibels = 20 * log10((peak / 128f).coerceAtLeast(1e-4f)) + 12f * i / count
+            ((decibels + 42) / 42).coerceIn(0f, 1f)
+        }
+    }
+
+    /** The rough outline of the sound in [count] points, -1 to 1: only its broad swings, so that it can be drawn as a line. */
+    fun shape(data: ByteArray, count: Int): FloatArray {
+        val each = (data.size / count).coerceAtLeast(1)
+        var out = FloatArray(count) { i ->
+            var sum = 0
+            for (k in 0 until each) sum += (data[minOf(i * each + k, data.size - 1)].toInt() and 0xFF) - 128
+            sum / (128f * each)
+        }
+        repeat(2) { val from = out; out = FloatArray(count) { i -> (from[maxOf(i - 1, 0)] + 2 * from[i] + from[minOf(i + 1, count - 1)]) / 4 } }
+        val most = out.maxOf { kotlin.math.abs(it) }
+        // A quiet sound has as much of a shape as a loud one.
+        return if (most < 0.01f) out else FloatArray(count) { out[it] / most }
+    }
+
+    /** A calm swell for when the real sound can't be had. */
+    fun calm(seconds: Float, count: Int) = FloatArray(count) { i ->
+        val x = i.toFloat() / count
+        (0.30f + 0.16f * sin(seconds * 1.3f + x * 7f) + 0.12f * sin(seconds * 2.1f - x * 13f) + 0.06f * sin(seconds * 3.7f + x * 29f)).coerceIn(0.04f, 1f)
+    }
+}
+
+/** Listens to the TV's own output, not to a microphone. Nothing is kept. */
+class Sound(private val context: Context) {
+    class Heard(val bands: FloatArray, val shape: FloatArray)
+
+    private var tap: Visualizer? = null
+    private var heardAt = 0L
+    private var shape = FloatArray(VisualView.SHAPE)
+    @Volatile private var latest = Heard(FloatArray(VisualView.BANDS), shape)
+
+    fun start() {
+        if (!allowed(context) || tap != null) return
+        tap = runCatching {
+            Visualizer(0).apply {
+                captureSize = 1024.coerceIn(Visualizer.getCaptureSizeRange()[0], Visualizer.getCaptureSizeRange()[1])
+                setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(v: Visualizer, data: ByteArray, rate: Int) { shape = Bands.shape(data, VisualView.SHAPE) }
+                    override fun onFftDataCapture(v: Visualizer, data: ByteArray, rate: Int) {
+                        if (data.any { it.toInt() !in -1..1 }) heardAt = SystemClock.elapsedRealtime()
+                        latest = Heard(Bands.from(data, VisualView.BANDS), shape)
+                    }
+                }, Visualizer.getMaxCaptureRate(), true, true)
+                enabled = true
+            }
+        }.getOrNull()
+    }
+
+    fun stop() { runCatching { tap?.enabled = false; tap?.release() }; tap = null; heardAt = 0 }
+
+    /** Null when nothing has come through for a while. */
+    fun heard(): Heard? = if (SystemClock.elapsedRealtime() - heardAt < 2_500) latest else null
+
+    companion object {
+        fun allowed(context: Context) = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+}
