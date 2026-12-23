@@ -28,6 +28,23 @@ class Beat {
     /** How much the held notes are changing right now, 0 to 1. */
     var glide = 0f; private set
     var rattle = 0f; private set
+    /** How full the music is now against its last minute, 0 to 1: a quiet verse, a build-up, a drop. */
+    var vigour = 0.5f; private set
+    /** A long note standing out of the music, as a singer holds one, 0 to 1. */
+    var voice = 0f; private set
+    /** Whether that note is lower or higher than the last ones, -1 to 1. */
+    var tune = 0f; private set
+    /** For how many seconds there has been next to nothing to hear, as between two songs. */
+    var silence = 9f; private set
+    val pulse = Pulse()
+    /** What [Deep] hears: a blow just now, and how far the bass swings. Below 0 when it isn't listening. */
+    var deep = 0f; var bass = -1f
+    /** The sound in fifteen parts, five to each player, each between its own quietest and loudest of late, 0 to 1. */
+    val tones = FloatArray(TONES)
+    private val loudest = FloatArray(TONES); private val softest = FloatArray(TONES) { 1f }
+    private var lasted = FloatArray(0); private var lasting = FloatArray(0)
+    private var most = 0f; private var usualTune = -1f
+    private var full = -1f; private var fullest = 0f; private var barest = 1f
 
     private var floor = FloatArray(0); private var slow = FloatArray(0); private var last = FloatArray(0)
     private val high = FloatArray(3); private val low = FloatArray(3) { 1f }
@@ -39,6 +56,9 @@ class Beat {
     private var past = FloatArray(0); private var older = FloatArray(0)
     private val usual = FloatArray(3); private val best = FloatArray(3)
     private val rest = FloatArray(3); private val rise = FloatArray(3)
+    private var eared = false; private var newest = 0f
+    /** What [Ear] has just heard. It looks more often and more closely, so from then on the blows are its own. */
+    fun strike(blows: FloatArray) { eared = true; blows.copyInto(hit); newest = maxOf(newest, blows.max()) }
     private var rate = 0f
     private var ago = 1f
     private var fresh = true
@@ -47,7 +67,9 @@ class Beat {
     fun hear(bands: FloatArray, seconds: Float) {
         val edges = intArrayOf(0, bands.size / 6, bands.size / 2, bands.size)
         if (past.size != bands.size) { past = FloatArray(bands.size); older = FloatArray(bands.size) }
+        silence = if (bands.max() < 0.07f) silence + seconds else 0f
         layers(bands, edges, seconds)
+        sing(bands, seconds)
         var most = 0f
         for (g in 0..2) {
             var sum = 0f
@@ -70,13 +92,32 @@ class Beat {
             rise[g] = up / (edges[g + 1] - edges[g])
             if (rise[g] > most) most = rise[g]
         }
+        pulse.hear(rise, seconds)
+        for (t in 0 until TONES) {
+            val from = PARTS[t]; val to = PARTS[t + 1]
+            var sum = 0f
+            for (i in from until to) sum += bands[i * bands.size / 64]
+            val now = sum / (to - from); val slow = (seconds / 7f).coerceAtMost(1f)
+            loudest[t] = if (now > loudest[t]) now else loudest[t] + (now - loudest[t]) * slow
+            softest[t] = if (now < softest[t]) now else softest[t] + (now - softest[t]) * slow
+            tones[t] = ((now - softest[t]) / (loudest[t] - softest[t]).coerceAtLeast(0.10f)).coerceIn(0f, 1f)
+        }
+        var loud = 0f
+        for (b in bands) loud += b
+        loud /= bands.size
+        full = if (full < 0f) loud else full + (loud - full) * (seconds / 1.2f).coerceAtMost(1f)
+        val forget = (seconds / 40f).coerceAtMost(1f)
+        fullest = if (full > fullest) full else fullest + (full - fullest) * forget
+        barest = if (full < barest) full else barest + (full - barest) * forget
+        // Music that is always equally loud stays in the middle.
+        vigour = (0.5f + (full - (fullest + barest) / 2) / (fullest - barest).coerceAtLeast(0.10f)).coerceIn(0f, 1f)
         // A drum sounds in all three at once; it belongs to the one it lifts the most, and is one blow, not three.
         var blow = false
         for (g in 0..2) {
             val rise = rise[g]
             rest[g] -= seconds
             hit[g] = 0f
-            if (rise > LEAST && rise >= most * 0.7f && rise > usual[g] * 1.5f && rise > best[g] * 0.35f && rest[g] <= 0f) {
+            if (!eared && rise > LEAST && rise >= most * 0.7f && rise > usual[g] * 1.5f && rise > best[g] * 0.35f && rest[g] <= 0f) {
                 best[g] = maxOf(best[g], rise)
                 hit[g] = (rise / best[g].coerceAtLeast(FULL)).coerceIn(0.3f, 1f)
                 rest[g] = 0.07f
@@ -87,13 +128,46 @@ class Beat {
         }
         val spare = older; older = past; past = spare; bands.copyInto(past)
         if (fresh) past.copyInto(older)
-        struck = maxOf(struck - struck * (seconds / 3f).coerceAtMost(1f), hit.max())
+        // The faint notes in between don't make a drum roll.
+        if (eared) { blow = newest > 0.45f; struck = maxOf(struck - struck * (seconds / 3f).coerceAtMost(1f), newest); newest = 0f }
+        else struck = maxOf(struck - struck * (seconds / 3f).coerceAtMost(1f), hit.max())
         fresh = false
         // A drum may spread over two pictures.
         ago += seconds
         if (blow && ago > 0.075f) ago = 0f else blow = false
         rate += ((if (blow) 1 / seconds.coerceAtLeast(0.01f) else 0f) - rate) * (seconds / 2.5f).coerceAtMost(1f)
         rush = ((rate - 3.5f) / 4.5f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * A held note is a narrow ridge that is still there in the next picture, or one step beside it: voices slide and tremble.
+     * Drums are wide and gone at once, quick notes don't last, and a pad that never ends stops counting after some seconds.
+     */
+    private fun sing(bands: FloatArray, seconds: Float) {
+        val n = bands.size
+        if (lasted.size != n) { lasted = FloatArray(n); lasting = FloatArray(n) }
+        var sum = 0f; var place = 0f
+        // From about 280 Hz, above the bass, to about 2 kHz.
+        for (i in n * 5 / 64 until n * 42 / 64) {
+            val b = bands[i]
+            val ridge = b - maxOf(minOf(bands[i - 1], bands[i - 2], bands[i - 3]), minOf(bands[i + 1], bands[i + 2], bands[i + 3]))
+            val near = maxOf(lasted[i - 1], lasted[i], lasted[i + 1])
+            if (b >= bands[i - 1] && b >= bands[i + 1] && b > 0.35f && ridge > 0.10f) {
+                lasting[i] = near + seconds
+                val w = ((lasting[i] - 0.18f) / 0.35f).coerceIn(0f, 1f) * (1f - (lasting[i] - 4f) / 3f).coerceIn(0f, 1f) * minOf(ridge, 0.35f) * b
+                sum += w; place += w * i / n
+            } else lasting[i] = if (near > lasted[i]) 0f else (lasted[i] - 3 * seconds).coerceAtLeast(0f)
+        }
+        val spare = lasted; lasted = lasting; lasting = spare
+        most = if (sum > most) sum else most + (sum - most) * (seconds * 0.08f).coerceAtMost(1f)
+        val to = (sum / most.coerceAtLeast(0.25f)).coerceIn(0f, 1f)
+        voice += (to - voice) * (seconds * if (to > voice) 4f else 2f).coerceAtMost(1f)
+        if (sum > 0.05f) {
+            val now = place / sum
+            if (usualTune < 0f) usualTune = now
+            tune += (((now - usualTune) / 0.12f).coerceIn(-1f, 1f) - tune) * (seconds * 3f).coerceAtMost(1f)
+            usualTune += (now - usualTune) * (seconds * 0.2f).coerceAtMost(1f)
+        }
     }
 
     private fun layers(bands: FloatArray, edges: IntArray, seconds: Float) {
@@ -134,22 +208,157 @@ class Beat {
         rattle += (to - rattle) * part(if (to > rattle) 16f else 5f)
     }
 
-    private companion object {
+    companion object {
+        const val TONES = 15
+        private val PARTS = intArrayOf(0, 2, 4, 6, 9, 12, 16, 20, 24, 28, 33, 38, 43, 49, 55, 64)
         /** In made-up pieces of ten styles, strings and pads never rose above 0.04, and hardly any drum or plucked note stayed below 0.05. */
-        const val LEAST = 0.045f
-        const val FULL = 0.15f
+        private const val LEAST = 0.045f
+        private const val FULL = 0.15f
     }
 
     /** Between two pictures, and when there is no sound at all. */
     fun quiet() = hit.fill(0f)
     fun forget(seconds: Float) {
-        quiet(); fresh = true
+        quiet(); fresh = true; silence += seconds; eared = false; newest = 0f
         val off = (seconds * 1.5f).coerceAtMost(1f)
         for (g in 0..2) { bed[g] -= bed[g] * off; level[g] -= level[g] * off }
+        for (t in tones.indices) tones[t] -= tones[t] * off
         drift -= drift * off; glide -= glide * off; rattle -= rattle * off
-        struck -= struck * off
+        struck -= struck * off; vigour += (0.5f - vigour) * off; full = -1f; fullest = 0f; barest = 1f
+        voice -= voice * off; tune -= tune * off; lasted.fill(0f); most -= most * off
+        pulse.forget(seconds)
         rate -= rate * (seconds / 2.5f).coerceAtMost(1f); rush = ((rate - 3.5f) / 4.5f).coerceIn(0f, 1f)
     }
+}
+
+/**
+ * The deep end alone: what one feels rather than hears. In much of today's music the bass never stops, and a kick is a short
+ * peak on top of it, or the bass breaking off and coming back; twenty pictures of the spectrum a second miss half of that. So
+ * this looks forty-five times a second, but only at how far the slow part of the wave swings.
+ */
+class Deep {
+    /** How far the bass swings now, against its own strongest of late, 0 to 1. */
+    @Volatile var level = 0f; private set
+    @Volatile private var blow = 0f
+    /** The strongest deep blow since the last call, 0 for none. */
+    fun take(): Float { val it = blow; if (it > 0f) blow = 0f; return it }
+
+    private val sums = IntArray(1025); private val soft = FloatArray(1025)
+    private var before = 0f; private var base = 0f; private var top = 0f; private var all = 0f; private var rest = 0f; private var given = 0f
+
+    fun hear(wave: ByteArray, seconds: Float) {
+        val n = minOf(wave.size, 1024); var peak = 0
+        for (i in 0 until n) { val v = (wave[i].toInt() and 0xFF) - 128; sums[i + 1] = sums[i] + v; if (v > peak) peak = v else if (-v > peak) peak = -v }
+        // The mean over 160 samples, twice: nothing much above 150 Hz is left.
+        val w = 160; val m = n - w; if (m <= w) return
+        for (i in 0 until m) soft[i + 1] = soft[i] + (sums[i + w] - sums[i]) / w.toFloat()
+        var power = 0f
+        for (i in 0 until m - w) { val v = (soft[i + w] - soft[i]) / w; power += v * v }
+        val now = kotlin.math.sqrt(power / (m - w))
+        // One look is shorter than one swing of the deepest notes, so two are taken together.
+        val both = maxOf(now, before); before = now
+        all = maxOf(peak.toFloat(), all - all * (seconds / 12f).coerceAtMost(1f))
+        top = maxOf(both, top - top * (seconds / 10f).coerceAtMost(1f))
+        // Music without a bass is not given one.
+        val full = maxOf(top, all * 0.12f, 0.5f)
+        level = (both / full).coerceIn(0f, 1f)
+        base = if (level < base) base + (level - base) * (seconds * 15f).coerceAtMost(1f) else base + (level - base) * (seconds * 5f).coerceAtMost(1f)
+        rest -= seconds
+        val up = level - base
+        if (rest <= 0f) given = 0f
+        val strength = (0.18f + 1.05f * up).coerceAtMost(1f) * (0.45f + 0.55f * level)
+        // Many begin with a small step and only then come down; the same blow is then said again, louder.
+        if (up > 0.20f && level > 0.38f && strength > given + (if (given > 0f) 0.12f else 0f)) { blow = maxOf(blow, strength); if (given == 0f) rest = 0.17f; given = strength }
+    }
+    fun forget() { level = 0f; blow = 0f; before = 0f; base = 0f; top = 0f; all = 0f }
+}
+
+/**
+ * The beat one would nod to. It looks for the step at which the last ten seconds best repeat themselves, twice a second, and
+ * in between it counts on by itself, so what follows it arrives with the beat instead of after it.
+ */
+class Pulse {
+    /** Seconds from one beat to the next, 0 while none has been found. */
+    var period = 0f; private set
+    /** How surely there is a beat, 0 to 1. */
+    var steady = 0f; private set
+    /** Where in four beats the music is, 0 to 4: whole numbers are beats. */
+    var turn = 0f; private set
+
+    private val heard = Array(3) { FloatArray(SPAN) }; private var next = 0; private var count = 0
+    private var every = 0.05f; private val usual = FloatArray(3)
+    private val part = FloatArray(SPAN); private val line = FloatArray(SPAN); private val alike = FloatArray(FAR + 2)
+    private var sure = 0f; private var owed = 0f; private var wait = 0
+
+    /** [rise]: how much new sound the last picture brought, low, middle and high. */
+    fun hear(rise: FloatArray, seconds: Float) {
+        if (seconds > 0.3f) return
+        every += (seconds - every) * 0.05f
+        for (g in 0..2) {
+            usual[g] += (rise[g] - usual[g]) * (seconds / 4f).coerceAtMost(1f)
+            // One crash must not outshout ten seconds of beat.
+            heard[g][next] = minOf(rise[g], usual[g] * 5f)
+        }
+        next = (next + 1) % SPAN; if (count < SPAN) count++
+        if (++wait >= 10 && count >= 90) { wait = 0; seek() }
+    }
+
+    private fun seek() {
+        val n = count
+        line.fill(0f); alike.fill(0f)
+        // Drums are compared with drums and hats with hats: kick and hat taking turns are not the same thing twice.
+        for (g in 0..2) {
+            var mean = 0f
+            for (i in 0 until n) { part[i] = heard[g][(next - n + i + SPAN) % SPAN]; mean += part[i] }
+            mean /= n
+            var all = 0f
+            for (i in 0 until n) { part[i] -= mean; all += part[i] * part[i]; line[i] += part[i] * WEIGHT[g] }
+            if (all < 1e-6f) continue
+            for (l in 0..FAR + 1) if (l < n - 20) { var sum = 0f; for (i in l until n) sum += part[i] * part[i - l]; alike[l] += WEIGHT[g] * sum / all * n / (n - l) }
+        }
+        fun at(x: Float): Float { val i = x.toInt(); return alike[i] + (alike[i + 1] - alike[i]) * (x - i) }
+        var best = 0f; var step = 0f; var found = 0f
+        var p = 0.32f / every
+        while (p * 4 < FAR && p * every < 1.05f) {
+            // One and a half beats also fit twice and four times over, but never once or three times.
+            val again = (at(p) + 0.8f * at(2 * p) + at(3 * p) + 0.6f * at(4 * p)) / 3.4f
+            // People nod at about a hundred a minute; twice or half that is less likely.
+            val far = kotlin.math.ln(p * every / 0.58f) / 0.62f
+            var score = again * kotlin.math.exp(-0.5f * far * far)
+            if (period > 0f && kotlin.math.abs(p * every / period - 1) < 0.05f) score *= 1.2f
+            if (score > best) { best = score; step = p; found = again }
+            p += 0.1f
+        }
+        sure = ((found - 0.10f) / 0.25f).coerceIn(0f, 1f)
+        if (step == 0f || sure == 0f) return
+        val new = step * every
+        period = if (period > 0f && kotlin.math.abs(new / period - 1) < 0.05f) period + (new - period) * 0.4f else new
+        // How long ago the last beat was: where a comb with teeth one beat apart catches the most.
+        var most = -1e9f; var ago = 0f
+        val mine = turn % 1f
+        for (k in 0 until 32) {
+            val o = k / 32f * step
+            var sum = 0f; var x = n - 1 - o; var w = 1f
+            while (x >= 1f) { val i = x.toInt(); sum += w * (line[i] + (if (i + 1 < n) line[i + 1] - line[i] else 0f) * (x - i)); x -= step; w *= 0.94f }
+            val off = kotlin.math.abs(k / 32f - mine).let { minOf(it, 1 - it) }
+            if (off < 0.12f) sum = if (sum > 0) sum * 1.25f else sum
+            if (sum > most) { most = sum; ago = k / 32f }
+        }
+        owed = ago - mine; if (owed > 0.5f) owed -= 1f; if (owed < -0.5f) owed += 1f
+    }
+
+    /** Between two drawn pictures. */
+    fun step(seconds: Float) {
+        steady += (sure - steady) * (seconds * if (sure > steady) 0.8f else 0.5f).coerceAtMost(1f)
+        if (period <= 0f) return
+        // A wrong guess is put right little by little, never with a jump.
+        val fix = owed * (seconds * 2.5f).coerceAtMost(1f); owed -= fix
+        turn = (turn + seconds / period + fix + 4f) % 4f
+    }
+
+    fun forget(seconds: Float) { count = 0; wait = 0; sure = 0f; owed = 0f; step(seconds) }
+
+    private companion object { const val SPAN = 200; const val FAR = 88; val WEIGHT = floatArrayOf(0.5f, 0.3f, 0.2f) }
 }
 
 /**

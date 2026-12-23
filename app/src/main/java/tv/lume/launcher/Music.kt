@@ -2,6 +2,7 @@ package tv.lume.launcher
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.ContentProviderClient
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -25,7 +26,36 @@ import kotlin.math.sin
 /** Android shows what is playing only to apps with notification access. That is all this is for: it reads none. */
 class MusicAccess : NotificationListenerService()
 
-class Track(val title: String, val artist: String, val art: Bitmap?, val duration: Long)
+class Track(val title: String, val artist: String, val art: Bitmap?, val duration: Long, val unnamed: Boolean = false)
+
+/**
+ * Keeps the player running while Lume shows what it plays. An app that plays without telling Android so, as SmartTube does
+ * in the background, is frozen three minutes after it leaves the screen, and the sound stops while the track seems to go on.
+ * Android spares an app that one on the screen is using, so Lume holds on to one of the doors the player leaves open to
+ * everyone (a content provider), and never asks anything through it. A player without such a door is left as it is.
+ */
+private class Awake(private val context: Context) {
+    private var name: String? = null
+    private var held: ContentProviderClient? = null
+
+    @Synchronized fun hold(player: String) {
+        if (player == name || player == context.packageName) return
+        letGo()
+        name = player
+        // Not on the main thread: an app that isn't running would first be started.
+        Thread {
+            val got = runCatching {
+                context.packageManager.getPackageInfo(player, PackageManager.GET_PROVIDERS).providers.orEmpty()
+                    .firstOrNull { it.exported && it.isEnabled && it.readPermission == null && it.processName == player && it.authority != null }
+                    // "Unstable": if the player crashes, Lume does not go down with it.
+                    ?.let { context.contentResolver.acquireUnstableContentProviderClient(it.authority.substringBefore(';')) }
+            }.getOrNull()
+            synchronized(this) { if (name == player && held == null) held = got else got?.close() }
+        }.start()
+    }
+
+    @Synchronized fun letGo() { name = null; held?.close(); held = null }
+}
 
 /** What is playing in any app right now. Main thread only. */
 class Music(private val context: Context, private val onChange: () -> Unit) {
@@ -34,6 +64,7 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
     private val me = ComponentName(context, MusicAccess::class.java)
     private var controller: MediaController? = null
     private var request: Images.Request? = null
+    private val awake = Awake(context)
 
     var track: Track? = null
         private set
@@ -66,7 +97,7 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { choose(it.orEmpty()) }
     private val changes = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = read()
-        override fun onPlaybackStateChanged(state: PlaybackState?) { if (!playing) again() else onChange() }
+        override fun onPlaybackStateChanged(state: PlaybackState?) { if (!playing) again() else { controller?.let { awake.hold(it.packageName) }; if (track == null) read() else onChange() } }
         override fun onSessionDestroyed() = again()
     }
 
@@ -79,6 +110,8 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
         runCatching { manager.removeOnActiveSessionsChangedListener(sessions) }
         controller?.unregisterCallback(changes)
         controller = null
+        waiting = false; main.removeCallbacks(unnamed)
+        awake.letGo()
         request?.cancel()
     }
 
@@ -89,9 +122,22 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
         if (next?.sessionToken != controller?.sessionToken) {
             controller?.unregisterCallback(changes)
             controller = next
+            if (track?.unnamed == true) track = null
             next?.registerCallback(changes, main)
         }
+        if (playing) controller?.let { awake.hold(it.packageName) }
         read()
+    }
+
+    /** Some players leave out the name of what they play. Between two songs that lasts a moment; after that the player's own name stands in. */
+    private var waiting = false
+    private val unnamed = Runnable {
+        waiting = false
+        val player = controller?.packageName
+        if (playing && track == null && player != null) {
+            val name = runCatching { context.packageManager.run { getApplicationLabel(getApplicationInfo(player, 0)) }.toString() }.getOrDefault(player)
+            track = Track(name, "", null, 0, unnamed = true); onChange()
+        }
     }
 
     private fun read() {
@@ -99,7 +145,12 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
         val data = controller?.metadata
         fun text(vararg keys: String) = keys.firstNotNullOfOrNull { k -> data?.getText(k)?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
         val title = text(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, MediaMetadata.METADATA_KEY_TITLE)
-        if (data == null || title.isEmpty()) { track = null; return onChange() }
+        if (data == null || title.isEmpty()) {
+            if (track?.unnamed != true) track = null
+            if (playing && track == null && !waiting) { waiting = true; main.postDelayed(unnamed, 3_000) }
+            return onChange()
+        }
+        waiting = false; main.removeCallbacks(unnamed)
         val artist = text(MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         val length = data.getLong(MediaMetadata.METADATA_KEY_DURATION)
         // Some players publish the cover under a key of their own, which only the summary finds.
@@ -170,7 +221,7 @@ object Bands {
 class Sound(private val context: Context) {
     class Heard(val bands: FloatArray, val shape: FloatArray)
 
-    private var tap: Visualizer? = null
+    @Volatile private var tap: Visualizer? = null
     private var heardAt = 0L
     @Volatile private var latest = Heard(FloatArray(VisualView.BANDS), FloatArray(VisualView.SHAPE))
 
@@ -192,7 +243,21 @@ class Sound(private val context: Context) {
                 scalingMode = Visualizer.SCALING_MODE_AS_PLAYED; asPlayed = true; faint = 0; ceiling.forget()
                 enabled = true
             }
-        }.getOrNull()
+        }.getOrNull()?.also { tap = it; follow(it) }
+    }
+
+    val deep = Deep()
+    val ear = Ear()
+    /** Looks at the bass in between the pictures of the spectrum. */
+    private fun follow(v: Visualizer) = kotlin.concurrent.thread(name = "bass", isDaemon = true) {
+        val wave = ByteArray(1024); var last = SystemClock.elapsedRealtime()
+        runCatching { while (tap === v) {
+            SystemClock.sleep(18)
+            val now = SystemClock.elapsedRealtime()
+            if (v.captureSize == wave.size && v.getWaveForm(wave) == Visualizer.SUCCESS) ((now - last) / 1000f).let { deep.hear(wave, it); ear.hear(wave, it) }
+            last = now
+        } }
+        deep.forget(); ear.forget()
     }
 
     private val spectrum = Spectrum()
@@ -213,7 +278,7 @@ class Sound(private val context: Context) {
         runCatching { v.scalingMode = if (asPlayed) Visualizer.SCALING_MODE_AS_PLAYED else Visualizer.SCALING_MODE_NORMALIZED }
     }
 
-    fun stop() { runCatching { tap?.enabled = false; tap?.release() }; tap = null; heardAt = 0 }
+    fun stop() { val old = tap; tap = null; heardAt = 0; runCatching { old?.enabled = false; old?.release() } }
 
     /** Null when nothing has come through for a while. */
     fun heard(): Heard? = if (SystemClock.elapsedRealtime() - heardAt < 2_500) latest else null

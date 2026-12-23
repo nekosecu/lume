@@ -39,6 +39,13 @@ object Styles {
         piece("ambient", false, 24) { each(6.0) { t, i -> for (n in listOf(36, 48, 55, 60)) note(t, hz(n + i % 3 * 2), 8.0, 0.2, 2.5, 0.02, 4, false) } },
     ) }
 
+    /** A bass that hums on under everything and, as usual today, makes way for a moment for the kick that falls every 0.7 seconds. */
+    val deep: Piece by lazy { piece("deep") { add(0.0, 16.0, 0.20, false) { t -> sin(2 * PI * 49 * t) * (1 - exp(-(t % 0.7) * 9)) }; each(0.7) { t, _ -> kick(t, 0.8, 12.0) }; each(0.175) { t, i -> note(t, hz(60 + (i * 5) % 12), 0.15, 0.15, mark = false) } } }
+
+    /** Drums and quick notes throughout; from the eighth second a voice holds a trembling note for two seconds, then rests for two. */
+    val sung: Piece by lazy { piece("sung") { val b = 0.5; each(b) { t, i -> if (i % 2 == 0) kick(t, 0.6, 14.0) else snare(t, 0.4) }; each(b / 4) { t, i -> note(t, hz(60 + (i * 5) % 12), 0.11, 0.14, tones = 4, mark = false) }
+        each(4.0, 8.0) { t, i -> val f = hz(64 + i * 3); add(t, 2.0, 0.40, false) { x -> var s = 0.0; for (h in 1..6) s += sin(2 * PI * f * h * x + 1.2 * h * sin(2 * PI * 5.5 * x) * 0.2) / h; s * min(1.0, x / 0.12) * min(1.0, (2.0 - x) / 0.15) } } } }
+
     /** Twenty times a second, the last 1024 samples in eight bits, each stretch lifted by whole powers of two if quiet. */
     fun captures(p: Piece, volume: Float = 1f, lifted: Boolean = true): List<ByteArray> = (0 until p.seconds * 20 - 2).map { n ->
         val from = n * RATE / 20

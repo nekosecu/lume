@@ -50,8 +50,8 @@ class TryItActivity : Activity() {
     private fun play(withArt: Boolean) {
         val art = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
         Canvas(art).run {
-            drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 600f, 600f, if (intent.getBooleanExtra("cold", false)) intArrayOf(0xFF0B3B5A.toInt(), 0xFF1FC98B.toInt(), 0xFF7A5CF0.toInt()) else intArrayOf(0xFF2B1055.toInt(), 0xFFD53A9D.toInt(), 0xFFFFB347.toInt()), null, Shader.TileMode.CLAMP) })
-            drawCircle(300f, 330f, 150f, Paint(1).apply { color = 0xFFFFE9C9.toInt() })
+            drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 600f, 600f, intent.getStringExtra("tones")?.split(",")?.map { android.graphics.Color.parseColor("#$it") }?.toIntArray() ?: if (intent.getBooleanExtra("cold", false)) intArrayOf(0xFF0B3B5A.toInt(), 0xFF1FC98B.toInt(), 0xFF7A5CF0.toInt()) else intArrayOf(0xFF2B1055.toInt(), 0xFFD53A9D.toInt(), 0xFFFFB347.toInt()), null, Shader.TileMode.CLAMP) })
+            if (!intent.hasExtra("tones")) drawCircle(300f, 330f, 150f, Paint(1).apply { color = 0xFFFFE9C9.toInt() })
         }
         session = MediaSession(this, "try").apply {
             setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Slow Light").putString(MediaMetadata.METADATA_KEY_ARTIST, "Test track")

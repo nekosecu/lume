@@ -10,7 +10,10 @@ enum class Provider { CINEMETA, TMDB }
 
 enum class Clock(val label: Int) { STACKED(R.string.clock_stacked), LINE(R.string.clock_line) }
 
-enum class Visual(val label: Int) { ALCHEMY(R.string.visual_ribbons), AURORA(R.string.visual_lights), OFF(R.string.visual_off) }
+enum class Visual(val label: Int) { NEON(R.string.visual_neon), MOON(R.string.visual_moon), ALCHEMY(R.string.visual_ribbons), AURORA(R.string.visual_lights), OFF(R.string.visual_off) }
+
+/** What moves behind the clock. */
+enum class Behind(val label: Int) { SILK(R.string.visual_ribbons), LIGHTS(R.string.visual_lights) }
 
 /** Everything the user has chosen. Stored on the device only. */
 class Prefs(context: Context) {
@@ -65,8 +68,12 @@ class Prefs(context: Context) {
         get() = read<Clock>("clock") ?: Clock.STACKED
         set(value) = write("clock", value.name)
 
+    var ground: Behind
+        get() = read<Behind>("ground") ?: Behind.SILK
+        set(value) = write("ground", value.name)
+
     var visual: Visual
-        get() = read<Visual>("visual") ?: Visual.ALCHEMY
+        get() = read<Visual>("visual") ?: Visual.NEON
         set(value) = write("visual", value.name)
 
     /** Seconds without a key on Home, while music plays, until its picture opens by itself. 0: never. */

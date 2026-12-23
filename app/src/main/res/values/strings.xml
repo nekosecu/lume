@@ -159,9 +159,13 @@
     <string name="screensaver_detail">Clock, music, visualisations</string>
     <string name="screensaver_note">For music, Android asks for notification access and the microphone. Lume reads no notifications and records nothing: it only sees the track and measures the TV\'s own sound.</string>
     <string name="clock">Clock</string>
+    <string name="ground">Behind the clock</string>
+    <string name="clock_hint">◀ ▶ clock · ▲ ▼ background</string>
     <string name="clock_stacked">Stacked</string>
     <string name="clock_line">Line</string>
-    <string name="visual">Visualisation</string>
+    <string name="visual">With music</string>
+    <string name="visual_neon">Neon</string>
+    <string name="visual_moon">Moonlight</string>
     <string name="visual_ribbons">Ribbons</string>
     <string name="visual_lights">Northern lights</string>
     <string name="opens_itself">Open by itself</string>
@@ -175,7 +179,8 @@
     <string name="use_screensaver">Use as the TV\'s screensaver</string>
     <string name="preview">Preview</string>
     <string name="preview_detail">◀ ▶ song · hold to wind · OK pause · ▲ effect · ▼ pattern</string>
-    <string name="music_hint">◀ ▶ song · hold to wind · OK pause · ▲ effect · ▼ pattern</string>
+    <string name="music_hint">◀ ▶ song · hold to wind · OK pause · ▲ ▼ effect</string>
+    <string name="music_hint_plain">◀ ▶ song · hold to wind · OK pause</string>
     <string name="music_refused">This player doesn’t offer that</string>
     <string name="home_button">Home button</string>
     <string name="home_button_ok">Opens Lume</string>

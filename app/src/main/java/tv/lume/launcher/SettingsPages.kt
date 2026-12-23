@@ -145,6 +145,7 @@ class SettingsPages(private val home: HomeActivity) {
             Choice(s(R.string.preview), s(R.string.preview_detail), keepOpen = true) { home.launch(Intent(home, AmbientActivity::class.java)) },
             Choice(s(R.string.opens_itself), after(prefs.opensAfter)) { panel.open(PanelPage(s(R.string.opens_itself), s(R.string.opens_itself_note)) { AFTER.map { Choice(after(it), null, it == prefs.opensAfter, oneOf = true, keepOpen = true) { prefs.opensAfter = it } } }) },
             Choice(s(R.string.clock), s(prefs.clock.label)) { panel.open(PanelPage(s(R.string.clock)) { Clock.entries.map { Choice(s(it.label), null, it == prefs.clock, oneOf = true, keepOpen = true) { prefs.clock = it } } }) },
+            Choice(s(R.string.ground), s(prefs.ground.label)) { panel.open(PanelPage(s(R.string.ground)) { Behind.entries.map { Choice(s(it.label), null, it == prefs.ground, oneOf = true, keepOpen = true) { prefs.ground = it } } }) },
             Choice(s(R.string.visual), s(prefs.visual.label)) { panel.open(PanelPage(s(R.string.visual)) { Visual.entries.map { Choice(s(it.label), null, it == prefs.visual, oneOf = true, keepOpen = true) { prefs.visual = it } } }) },
             Choice(s(R.string.show_playing), checked = Music.allowed(home), keepOpen = true) { home.launchFirst(listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), Intent(Settings.ACTION_SETTINGS))) },
             Choice(s(R.string.move_with_sound), checked = Sound.allowed(home), keepOpen = true) {

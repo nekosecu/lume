@@ -158,9 +158,13 @@
     <string name="screensaver_detail">Часы, музыка, визуализации</string>
     <string name="screensaver_note">Для музыки Android просит доступ к уведомлениям и микрофону. Lume не читает уведомления и ничего не записывает: он видит только трек и измеряет звук самой приставки.</string>
     <string name="clock">Часы</string>
+    <string name="ground">Фон за часами</string>
+    <string name="clock_hint">◀ ▶ часы · ▲ ▼ фон</string>
     <string name="clock_stacked">Столбик</string>
     <string name="clock_line">Линия</string>
-    <string name="visual">Визуализация</string>
+    <string name="visual">Картинка для музыки</string>
+    <string name="visual_neon">Неон</string>
+    <string name="visual_moon">Лунный свет</string>
     <string name="visual_ribbons">Ленты</string>
     <string name="visual_lights">Северное сияние</string>
     <string name="opens_itself">Открывать самой</string>
@@ -174,7 +178,8 @@
     <string name="use_screensaver">Включить как заставку ТВ</string>
     <string name="preview">Посмотреть</string>
     <string name="preview_detail">◀ ▶ трек · удерживайте для перемотки · OK пауза · ▲ эффект · ▼ рисунок</string>
-    <string name="music_hint">◀ ▶ трек · удерживайте для перемотки · OK пауза · ▲ эффект · ▼ рисунок</string>
+    <string name="music_hint">◀ ▶ трек · удерживайте для перемотки · OK пауза · ▲ ▼ эффект</string>
+    <string name="music_hint_plain">◀ ▶ трек · удерживайте для перемотки · OK пауза</string>
     <string name="music_refused">Этот плеер так не умеет</string>
     <string name="home_button">Кнопка Home</string>
     <string name="home_button_ok">Открывает Lume</string>

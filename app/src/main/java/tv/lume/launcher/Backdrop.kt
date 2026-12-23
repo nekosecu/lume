@@ -55,25 +55,30 @@ class Backdrop(context: Context) : View(context) {
         url = next
         request?.cancel()
         removeCallbacks(preview); removeCallbacks(full)
-        if (next == null) return swap(null)
+        if (next == null) { arrived = null; return swap(null) }
         val ready = Images.cached(next, fullWidth())
-        if (ready != null) return swap(ready)
+        if (ready != null) { arrived = next; return swap(ready) }
         postDelayed(preview, 140)
         postDelayed(full, 480)
     }
+
+    /** The address whose picture is on screen, sharp or not. Nobody else's picture may stay under a new title. */
+    private var arrived: String? = null
 
     private fun fullWidth() = area.width().toInt().coerceIn(480, 1920)
 
     /** A 15 KB version first: on screen in a blink, and soft edges hide that it isn't sharp yet. */
     private val preview = Runnable {
         val small = url?.let { it.replace("/background/medium/", "/background/small/").replace("/t/p/w1280/", "/t/p/w300/") }?.takeIf { it != url } ?: return@Runnable
-        request = Images.load(small, 480) { swap(it) }
+        val wanted = url
+        request = Images.load(small, 480) { arrived = wanted; swap(it) }
     }
     private val full = Runnable {
         val wanted = url ?: return@Runnable
         val earlier = request
-        request = Images.load(wanted, fullWidth(), onFail = { if (it == Images.Failure.MISSING && url == wanted) swap(null) }) {
+        request = Images.load(wanted, fullWidth(), onFail = { if (url == wanted && arrived != wanted) swap(null) }) {
             earlier?.cancel()
+            arrived = wanted
             swap(it)
         }
     }

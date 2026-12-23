@@ -96,6 +96,10 @@ class Ambient(context: Context) : FrameLayout(context) {
     private var swallow = 0
     private var running = false
     private var tinted: Bitmap? = null
+    private var last: Track? = null
+    /** The cover comes a moment after the title; until then the colours stay as they are. */
+    private var bare = false
+    private val uncover = Runnable { bare = false; tinted = null; cover = rests[0]; update() }
     private var song: String? = null
 
     /** Under the clock the silk has colours of its own. It starts from the chosen background and goes on from there. */
@@ -108,6 +112,7 @@ class Ambient(context: Context) : FrameLayout(context) {
 
     /** A gap between two songs, or a pause made here, is not the end of the music. */
     private var until = 0L
+    private var alive = false
     private var held = false
     private val settle = Runnable { update() }
 
@@ -116,13 +121,14 @@ class Ambient(context: Context) : FrameLayout(context) {
         addView(visual, LayoutParams(-1, -1))
         addView(face, LayoutParams(-1, -1))
         visual.hear = sound::heard
+        visual.deep = sound.deep; visual.ear = sound.ear
         visual.colours = rests[0]
         face.clock = prefs.clock
         face.accent(light(rests[0]), 0)
     }
 
     fun start() { if (running) return; running = true; music.start(); sound.start(); visual.start(); face.start(); update(); postDelayed(onward, EACH) }
-    fun stop() { if (!running) return; running = false; removeCallbacks(onward); removeCallbacks(settle); face.stop(); visual.stop(); music.stop(); sound.stop() }
+    fun stop() { if (!running) return; running = false; removeCallbacks(onward); removeCallbacks(settle); removeCallbacks(uncover); bare = false; face.stop(); visual.stop(); music.stop(); sound.stop() }
 
     private fun light(colours: IntArray) = Tone.lift(colours[0], 0xFF1A1A1A.toInt())
     private fun dress() { visual.colours = rests[rest]; face.accent(light(rests[rest]), 14_000) }
@@ -130,17 +136,29 @@ class Ambient(context: Context) : FrameLayout(context) {
     private fun update() {
         if (!running) return
         val now = SystemClock.uptimeMillis()
-        if (music.playing) { held = false; until = maxOf(until, now + 3_000) }
-        else if (!held && now < until) { removeCallbacks(settle); postDelayed(settle, until - now + 20) }
+        if (music.playing) held = false
+        if (music.playing && music.track != null) alive = true
+        else if (alive) { alive = false; until = maxOf(until, now + 3_000) }
+        if (!alive && !held && now < until) { removeCallbacks(settle); postDelayed(settle, until - now + 20) }
         onPlaying(music.playing)
-        val track = music.track?.takeIf { music.playing || (held && music.paused) || now < until }
-        if (track?.title != song) { if (song != null && track != null) visual.change(); song = track?.title; target = -1 }
-        if (track?.art !== tinted) { tinted = track?.art; cover = tinted?.let(Colours::of) ?: rests[0] }
+        // Between two songs some players have no title for a moment: that is not the end of the music either.
+        val track = music.track?.takeIf { music.playing || (held && music.paused) || now < until } ?: last?.takeIf { !held && now < until }
+        last = track
+        if (track?.title != song) { if (song != null && track != null) visual.song(); song = track?.title; target = -1 }
+        val art = track?.art
+        if (art != null) { removeCallbacks(uncover); bare = false; if (art !== tinted) { tinted = art; cover = Colours.of(art) } }
+        else if (track != null && tinted != null && !bare) { bare = true; postDelayed(uncover, 4_000) }
         face.calm = prefs.visual == Visual.OFF
         face.paused = track != null && held
         face.show(track, cover[0]) { if (target >= 0) target else music.position }
         if (track == null) dress() else visual.colours = cover
-        visual.lights = prefs.visual == Visual.AURORA
+        visual.moon = prefs.visual == Visual.MOON
+        visual.scene = when {
+            track == null -> if (prefs.ground == Behind.LIGHTS) VisualView.Scene.LIGHTS else VisualView.Scene.SILK
+            prefs.visual == Visual.NEON || prefs.visual == Visual.MOON -> VisualView.Scene.NEON
+            prefs.visual == Visual.AURORA -> VisualView.Scene.LIGHTS
+            else -> VisualView.Scene.SILK
+        }
         visual.mode = if (track == null) VisualView.Mode.CALM else if (prefs.visual == Visual.OFF) VisualView.Mode.GLOW else VisualView.Mode.MUSIC
     }
 
@@ -153,9 +171,9 @@ class Ambient(context: Context) : FrameLayout(context) {
     private var pressed = 0
     private val landed = Runnable { target = -1; face.seeking = false; face.invalidate() }
 
-    fun hint() { if (music.track != null && music.playing) face.say(context.getString(R.string.music_hint), 4_000) }
+    fun hint() = face.say(context.getString(if (music.track == null || !music.playing) R.string.clock_hint else if (prefs.visual == Visual.OFF) R.string.music_hint_plain else R.string.music_hint), 4_000)
 
-    /** Left and right change the song, held they wind through it, OK pauses, up goes on to the next effect, down changes the pattern. False: not ours. */
+    /** Left and right change the song, held they wind through it, OK pauses, up and down go through the effects. False: not ours. */
     fun key(event: KeyEvent, clocks: Boolean): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         val way = when (event.keyCode) { KeyEvent.KEYCODE_DPAD_RIGHT -> 1; KeyEvent.KEYCODE_DPAD_LEFT -> -1; else -> 0 }
@@ -163,7 +181,14 @@ class Ambient(context: Context) : FrameLayout(context) {
         if (event.keyCode == swallow) { if (!down) swallow = 0; return true }
         if (unasked && song != null && first && event.keyCode in OURS) { unasked = false; swallow = event.keyCode; hint(); return true }
         if (song == null) {
-            if (!clocks || way == 0) return false
+            val other = event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+            if (!clocks || (way == 0 && !other)) return false
+            if (first && other) {
+                prefs.ground = Behind.entries[(prefs.ground.ordinal + 1) % Behind.entries.size]
+                face.say(context.getString(prefs.ground.label))
+                update()
+                return true
+            }
             if (first) {
                 prefs.clock = Clock.entries[(prefs.clock.ordinal + way).mod(Clock.entries.size)]
                 face.clock = prefs.clock
@@ -176,10 +201,11 @@ class Ambient(context: Context) : FrameLayout(context) {
             way != 0 && down -> if (pressed == way) wind(way, event.eventTime)
             way != 0 -> { if (pressed == way) release(way); pressed = 0 }
             event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER -> if (first) toggle()
-            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> if (first) visual.change()
-            event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (first) {
-                prefs.visual = Visual.entries[(prefs.visual.ordinal + 1) % Visual.entries.size]
-                face.say(context.getString(prefs.visual.label))
+            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (first && prefs.visual != Visual.OFF) {
+                // The cover alone is a matter for the settings: whoever chose it wants no effects, and the others don't come across it.
+                val shown = Visual.entries - Visual.OFF
+                prefs.visual = shown[(shown.indexOf(prefs.visual) + if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1).mod(shown.size)]
+                face.say("▲   ${context.getString(prefs.visual.label)}   ▼")
                 update()
             }
             else -> return false

@@ -2,14 +2,15 @@
 
 I wanted a light, good-looking launcher for my own TV stick, with a screensaver that reacts to music. This is it.
 
-![Ribbons of light moving with the music](docs/waves.webp)
+![Neon: bundles of light that follow the music](docs/neon.webp)
 
 | | |
 |---|---|
-| ![Home with films](docs/home.jpg) | ![A film's card](docs/card.jpg) |
-| ![Northern lights](docs/aurora.jpg) | ![Home with apps only](docs/apps.jpg) |
+| ![Home with films](docs/home.jpg) | ![A title's card](docs/card.jpg) |
+| ![Ribbons](docs/ribbons.webp) | ![Northern lights](docs/aurora.webp) |
+| ![Moonlight](docs/moonlight.webp) | ![Home with apps only](docs/apps.jpg) |
 
-The apps in the pictures are stand-ins.
+Most apps in the pictures are stand-ins.
 
 ## What it does
 
@@ -17,11 +18,11 @@ The apps in the pictures are stand-ins.
 - **Open in**: OK on a poster shows the installed apps that can open the title (Stremio, Nuvio, Lampa, Wholphin) or find its trailer (SmartTube, YouTube).
 - **Search** for apps, films and series in one place.
 - **Apps** in sections. Hold OK to pin, move or hide one.
-- **Screensaver**: ribbons or northern lights that follow the drums, melody and quiet swells of whatever is playing, in the colours of its cover. Without music, a clock.
+- **Screensaver**: neon, moonlight, ribbons or northern lights that follow the drums, melody and quiet swells of whatever is playing, in the colours of its cover (moonlight is silver). Without music, a clock.
 - **Opens by itself**: while music plays and nobody touches the remote, Home gives way to it after 30 seconds. The time can be changed or turned off.
-- **Music by remote** on that screen: ◀ ▶ change the song, hold them to rewind or fast-forward, OK pauses, ▲ changes the effect, ▼ the pattern.
+- **Music by remote** on that screen: ◀ ▶ change the song, hold them to rewind or fast-forward, OK pauses, ▲ ▼ change the effect.
 - **Looks**: flat, glass, or coloured by the background; gradients, plain colours or your own photo behind them.
-- English and Russian. No ads, no telemetry. The APK is about 370 KB.
+- English and Russian. No ads, no telemetry. The APK is about 390 KB.
 
 Needs Android TV or Google TV, Android 8.0 or newer. I use it on a Mi TV Stick 4K (2nd gen).
 
@@ -30,7 +31,7 @@ Needs Android TV or Google TV, Android 8.0 or newer. I use it on a Mi TV Stick 4
 Get the APK from [Releases](../../releases), turn on USB or wireless debugging on the TV, then:
 
 ```bash
-adb install -r lume-2.1.0.apk
+adb install -r lume-2.2.0.apk
 adb shell cmd package set-home-activity tv.lume.launcher/.HomeActivity
 ```
 

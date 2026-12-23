@@ -17,7 +17,14 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.Drawable
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cbrt
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.pow
+import kotlin.math.sin
 
 /** Colour arithmetic with no Android in it, so that every theme can be checked by a test. */
 object Tone {
@@ -212,20 +219,107 @@ object Walls {
     fun preset(name: String) = Preset.entries.firstOrNull { it.name == name } ?: Preset.INK
 }
 
-/** The liveliest colours of a picture, bright enough to be seen on black. */
+/**
+ * Three colours a picture is remembered by. They are looked for the way an eye does it, in Oklab: what covers much of the
+ * picture counts, what is purer counts more, and the second and third have to be other colours, not shades of the first.
+ */
 object Colours {
+    private const val SIDE = 48
+    private const val HUES = 72
+    /** Moonlight for a grey picture: silver, blue and violet, far enough apart to tell the threads by. */
+    private val MOON = intArrayOf(0xFF6E9BF5.toInt(), 0xFFEDE6DA.toInt(), 0xFFB08CF0.toInt())
+
     fun of(art: Bitmap): IntArray {
         val plain = if (art.config == Bitmap.Config.HARDWARE) art.copy(Bitmap.Config.ARGB_8888, false) else art
-        val small = Bitmap.createScaledBitmap(plain, 20, 20, true)
-        fun life(c: FloatArray) = c[1] * c[1] * c[2]
-        val seen = List(400) { i -> FloatArray(3).also { Color.colorToHSV(small.getPixel(i % 20, i / 20), it) } }.filter { life(it) > 0.06f }.sortedByDescending(::life)
-        // A grey picture gets moonlight: silver, blue and violet, far enough apart to tell the threads by; one with a single colour gets that colour's neighbours.
-        if (seen.isEmpty()) return intArrayOf(0xFF6E9BF5.toInt(), 0xFFEDE6DA.toInt(), 0xFFB08CF0.toInt())
-        val picked = ArrayList<FloatArray>()
-        for (c in seen) if (picked.size < 3 && picked.all { apart(it[0], c[0]) > 35f }) picked += c
-        for (turn in listOf(40f, 320f)) if (picked.size < 3) picked += floatArrayOf((picked[0][0] + turn) % 360f, picked[0][1], picked[0][2])
-        return IntArray(3) { i -> Color.HSVToColor(floatArrayOf(picked[i][0], picked[i][1].coerceIn(0.40f, 0.80f), 1f)) }
+        val small = Bitmap.createScaledBitmap(plain, SIDE, SIDE, true)
+        return pick(IntArray(SIDE * SIDE).also { small.getPixels(it, 0, SIDE, 0, 0, SIDE, SIDE) })
     }
 
-    private fun apart(a: Float, b: Float) = kotlin.math.abs(a - b).let { minOf(it, 360f - it) }
+    /** The first is the picture's own colour; the others follow by how much they stand out. */
+    fun pick(pixels: IntArray): IntArray {
+        val hues = FloatArray(HUES); val seen = ArrayList<FloatArray>(pixels.size); var pale = 0
+        for (c in pixels) {
+            val lab = lab(c); val pure = hypot(lab[1], lab[2])
+            if (lab[0] > 0.80f && pure < 0.035f) pale++
+            // Black, white and grey have no hue worth speaking of.
+            if (lab[0] < 0.18f || pure < 0.030f) continue
+            val hue = Math.toDegrees(atan2(lab[2], lab[1]).toDouble()).toFloat().mod(360f)
+            // Skin, wood and sepia are everywhere and dull; the square lets a small bright thing be seen beside them.
+            val weight = pure * pure * ((lab[0] - 0.12f) / 0.40f).coerceIn(0.1f, 1f)
+            hues[(hue / 360f * HUES).toInt().coerceAtMost(HUES - 1)] += weight
+            seen += floatArrayOf(lab[0], lab[1], lab[2], hue, weight)
+        }
+        if (seen.size < pixels.size / 200) return MOON.copyOf()
+
+        // Neighbouring hues are one colour to the eye.
+        val smooth = FloatArray(HUES) { i -> (-4..4).sumOf { d -> (hues[(i + d).mod(HUES)] * exp(-d * d / 6f)).toDouble() }.toFloat() }
+        val most = smooth.max(); val found = ArrayList<Float>()
+        while (found.size < 3) {
+            // The shoulder of a colour already found is passed over, or it would hide another one farther off.
+            // A quite different colour catches the eye even when there is little of it.
+            val best = smooth.indices.filter { i -> found.none { apart(it, at(i)) < 34f } && smooth[i] >= most * if (found.all { apart(it, at(i)) > 60f }) 0.012f else 0.035f }.maxByOrNull { i -> room(at(i), found) * smooth[i].pow(0.6f) } ?: break
+            found += at(best)
+        }
+
+        // A cover of one mood: rather its own shades, red and orange, than a colour that isn't there.
+        while (found.size < 3) {
+            val near = smooth.indices.filter { i -> found.all { apart(it, at(i)) >= 20f } && (-1..1).sumOf { hues[(i + it).mod(HUES)].toDouble() } > hues.max() * 0.15f }.maxByOrNull { smooth[it] } ?: break
+            found += at(near)
+        }
+
+        val out = ArrayList<FloatArray>()
+        for (hue in found) {
+            // The colour itself, not the middle of everything near it: the purest have the most to say.
+            var l = 0f; var a = 0f; var b = 0f; var sum = 0f
+            for (c in seen) { val off = apart(c[3], hue); if (off < 20f) { val w = c[4] * (1 - off / 20f); l += c[0] * w; a += c[1] * w; b += c[2] * w; sum += w } }
+            out += floatArrayOf(l / sum, hypot(a, b) / sum, Math.toDegrees(atan2(b, a).toDouble()).toFloat().mod(360f))
+        }
+        // One colour and white is a pair already; otherwise what is missing is borrowed from the hues next door.
+        val first = out[0]
+        if (out.size < 3 && pale > pixels.size / 8) out += floatArrayOf(0.93f, -1f, first[2])
+        for (turn in listOf(26f, -26f)) if (out.size < 3 && out.all { it[1] < 0 || apart(it[2], (first[2] + turn).mod(360f)) > 18f }) out += floatArrayOf(first[0], first[1] * 0.9f, (first[2] + turn).mod(360f))
+        while (out.size < 3) out += floatArrayOf(0.90f, -1f, first[2])
+        return IntArray(3) { lit(out[it]) }
+    }
+
+    /** As a light on black: never dark, never washed out, but a pastel stays softer than a neon. */
+    private fun lit(c: FloatArray): Int {
+        if (c[1] < 0) return rgb(c[0], 0.030f, c[2])
+        // Yellow is only yellow when it is bright, and blue only blue when it isn't.
+        val sun = cos(Math.toRadians((c[2] - 105f).toDouble())).toFloat()
+        val l = (0.62f + 0.35f * (c[0] - 0.30f)).coerceIn(0.62f, 0.80f) + 0.07f * sun
+        // In the dark the same paint measures less pure than it looks, so half of the measure is taken against the light there is.
+        val want = (0.62f * c[1] + 0.62f * c[1] / c[0] * l + 0.02f).coerceIn(0.095f, 0.25f)
+        fun most(at: Float): Float { var p = want; while (p > 0.02f && !fits(at, p, c[2])) p -= 0.004f; return p }
+        // A little darker or lighter, where only there the colour can be itself: red would turn to salmon otherwise.
+        val at = floatArrayOf(0f, -0.03f, -0.06f, -0.09f, 0.03f, 0.06f).maxBy { most(l + it) - 0.45f * abs(it) } + l
+        return rgb(at, most(at), c[2])
+    }
+
+    private fun at(i: Int) = (i + 0.5f) * 360f / HUES
+    private fun apart(a: Float, b: Float) = abs(a - b).let { minOf(it, 360f - it) }
+    private fun room(hue: Float, taken: List<Float>) = taken.fold(1f) { r, t -> (apart(hue, t) / 75f).coerceAtMost(1f).let { r * it * it } }
+
+    // ---- Oklab, by Björn Ottosson ----
+
+    private fun lab(c: Int): FloatArray {
+        val r = LINEAR[c shr 16 and 0xFF]; val g = LINEAR[c shr 8 and 0xFF]; val b = LINEAR[c and 0xFF]
+        val x = cbrt(0.41222147f * r + 0.53633254f * g + 0.05144599f * b); val y = cbrt(0.2119035f * r + 0.6806995f * g + 0.10739696f * b); val z = cbrt(0.08830246f * r + 0.28171884f * g + 0.6299787f * b)
+        return floatArrayOf(0.21045426f * x + 0.7936178f * y - 0.004072047f * z, 1.9779985f * x - 2.4285922f * y + 0.4505937f * z, 0.025904037f * x + 0.78277177f * y - 0.80867577f * z)
+    }
+
+    private fun linear(l: Float, pure: Float, hue: Float): FloatArray {
+        val a = pure * cos(Math.toRadians(hue.toDouble())).toFloat(); val b = pure * sin(Math.toRadians(hue.toDouble())).toFloat()
+        val x = (l + 0.39633778f * a + 0.21580376f * b).pow(3); val y = (l - 0.105561346f * a - 0.06385417f * b).pow(3); val z = (l - 0.08948418f * a - 1.2914855f * b).pow(3)
+        return floatArrayOf(4.0767417f * x - 3.3077116f * y + 0.23096994f * z, -1.268438f * x + 2.6097574f * y - 0.34131938f * z, -0.0041960863f * x - 0.7034186f * y + 1.7076147f * z)
+    }
+
+    private fun fits(l: Float, pure: Float, hue: Float) = linear(l, pure, hue).all { it in -0.002f..1.002f }
+
+    private fun rgb(l: Float, pure: Float, hue: Float) = linear(l, pure, hue).fold(0xFF) { all, v ->
+        val c = v.coerceIn(0f, 1f)
+        (all shl 8) or ((if (c <= 0.0031308f) 12.92f * c else 1.055f * c.pow(1 / 2.4f) - 0.055f) * 255 + 0.5f).toInt().coerceIn(0, 255)
+    }
+
+    private val LINEAR = FloatArray(256) { i -> (i / 255f).let { if (it <= 0.04045f) it / 12.92f else ((it + 0.055f) / 1.055f).pow(2.4f) } }
 }
