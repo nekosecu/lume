@@ -2,7 +2,7 @@
 
 I wanted a light, good-looking launcher for my own TV stick, with a screensaver that reacts to music. This is it.
 
-![Ribbons of light moving with the music](docs/music.webp)
+![Ribbons of light moving with the music](docs/ribbons.webp)
 
 | | |
 |---|---|
