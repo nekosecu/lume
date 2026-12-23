@@ -26,6 +26,7 @@ class TryItActivity : Activity() {
                         val heard = field("before") as? Sound.Heard; val beat = field("beat") as Beat
                         val lit = (field("alchemy") as Alchemy).flares[3] > 0f
                         if (lit && !flash) android.util.Log.w("LumeFlash", "${System.currentTimeMillis()}"); flash = lit
+                        if (heard !== last) for (g in 0..2) if (beat.hit[g] > 0f) android.util.Log.w("LumeHit", "$g ${beat.hit[g]}")
                         if (heard !== last) { last = heard; heard?.let { h -> android.util.Log.w("LumeBeat", "${android.os.SystemClock.elapsedRealtime()};${"%.2f".format(java.util.Locale.ROOT, beat.rush)};${(beat.level.toList() + beat.bed.toList() + listOf(beat.drift, beat.glide, beat.rattle)).joinToString(",") { "%.2f".format(java.util.Locale.ROOT, it) }};${h.bands.joinToString("") { "%02x".format((it * 255).toInt()) }}") } }
                     }
                     if (!a.isDestroyed) a.window.decorView.postDelayed(::look, 8)
@@ -49,7 +50,7 @@ class TryItActivity : Activity() {
     private fun play(withArt: Boolean) {
         val art = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
         Canvas(art).run {
-            drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 600f, 600f, intArrayOf(0xFF2B1055.toInt(), 0xFFD53A9D.toInt(), 0xFFFFB347.toInt()), null, Shader.TileMode.CLAMP) })
+            drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 600f, 600f, if (intent.getBooleanExtra("cold", false)) intArrayOf(0xFF0B3B5A.toInt(), 0xFF1FC98B.toInt(), 0xFF7A5CF0.toInt()) else intArrayOf(0xFF2B1055.toInt(), 0xFFD53A9D.toInt(), 0xFFFFB347.toInt()), null, Shader.TileMode.CLAMP) })
             drawCircle(300f, 330f, 150f, Paint(1).apply { color = 0xFFFFE9C9.toInt() })
         }
         session = MediaSession(this, "try").apply {

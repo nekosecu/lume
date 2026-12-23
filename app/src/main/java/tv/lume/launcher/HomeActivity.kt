@@ -40,7 +40,8 @@ class HomeActivity : Activity(), RowsPage.Listener {
     private lateinit var settings: SettingsPages
     private var welcome: Welcome? = null
     private var search: SearchBox? = null
-    private val music: Music by lazy { Music(applicationContext) { bar.playing(music.track?.takeIf { music.playing }) } }
+    private val music: Music by lazy { Music(applicationContext) { bar.playing(music.track?.takeIf { music.playing }); if (music.playing != sounding) { sounding = music.playing; waitForQuiet() } } }
+    private var sounding = false
     private val pages = HashMap<Tab, RowsPage>()
     private var tab = Tab.HOME
     private var started = false
@@ -69,7 +70,7 @@ class HomeActivity : Activity(), RowsPage.Listener {
         details = Details(this, words)
         clock = HomeClock(this)
         settings = SettingsPages(this)
-        bar = TopBar(this, if (cinema) Tab.entries else listOf(Tab.SEARCH, Tab.HOME), ::pick, { panel.open(settings.root()) }) { launch(Intent(this, AmbientActivity::class.java)) }
+        bar = TopBar(this, if (cinema) Tab.entries else listOf(Tab.SEARCH, Tab.HOME), ::pick, { panel.open(settings.root()) }) { ambient(false) }
         panel = Panel(this) { root.post { restoreFocus() } }
         card = TitleCard(this, words) { root.post { restoreFocus() } }
         root.addView(backdrop, FrameLayout.LayoutParams(backdrop.wide, backdrop.tall, Gravity.TOP or Gravity.END))
@@ -130,17 +131,35 @@ class HomeActivity : Activity(), RowsPage.Listener {
 
     override fun onResume() {
         super.onResume()
+        resumed = true; waitForQuiet()
         HomeButton.restore(this)
         // Permissions and settings may have changed while away.
         panel.refresh()
         root.post { if (currentFocus == null) restoreFocus() }
     }
 
+    override fun onPause() { resumed = false; main.removeCallbacks(byItself); super.onPause() }
+    override fun onUserInteraction() { super.onUserInteraction(); waitForQuiet() }
+
+    // ---- The picture of the music, opened by itself ----
+
+    private var resumed = false
+    private val byItself = Runnable { if (resumed && music.playing && welcome == null && !panel.isOpen && !card.isOpen && hasWindowFocus() && page().moving == null) ambient(true) }
+
+    /** Counts from the last key, or from when the music began. */
+    fun waitForQuiet() {
+        main.removeCallbacks(byItself)
+        val seconds = prefs.opensAfter
+        if (resumed && sounding && seconds > 0) main.postDelayed(byItself, seconds * 1000L)
+    }
+
+    private fun ambient(alone: Boolean) { launch(Intent(this, AmbientActivity::class.java).putExtra(AmbientActivity.ALONE, alone)); AmbientActivity.fade(this) }
+
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) = panel.refresh()
 
     override fun onStop() {
         started = false
-        music.stop()
+        music.stop(); sounding = false
         main.removeCallbacks(tick)
         main.removeCallbacks(rotate)
         // Coming straight back is instant; a film that is really being watched gets the memory.
@@ -234,6 +253,8 @@ class HomeActivity : Activity(), RowsPage.Listener {
     private fun onFeatured() = cinema && tab == Tab.HOME && page().focusedItem().let { it !is Item.Film && it != Item.Loading }
 
     private fun showFeatured(step: Int = 0, now: Boolean = false) {
+        // The lists stay in memory after films are switched off; none of their pictures may turn up behind the apps.
+        if (!cinema) return backdrop.show(null)
         val current = featured.getOrNull(featuredAt)?.id
         val hidden = prefs.hiddenTitles
         featured = Lists.featured(Catalog.state(FEATURED[0]).titles.filter { it.id !in hidden }, Catalog.state(FEATURED[1]).titles.filter { it.id !in hidden })
@@ -301,7 +322,7 @@ class HomeActivity : Activity(), RowsPage.Listener {
     override fun onFocus(item: Item) {
         when (item) {
             is Item.Film -> present(item.title, hint = true)
-            is Item.App, Item.AllApps -> if (tab == Tab.HOME) showFeatured() else if (tab == Tab.SEARCH) { details.clear(); backdrop.show(null) }
+            is Item.App, Item.AllApps -> if (tab == Tab.HOME && cinema) showFeatured() else if (tab == Tab.SEARCH) { details.clear(); backdrop.show(null) }
             Item.Loading -> {
                 trouble(page().sources()).let { if (it == null) details.note(getString(R.string.loading), "") else details.note(it, getString(R.string.ok_tries_again)) }
                 backdrop.show(null)

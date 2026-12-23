@@ -10,7 +10,7 @@ enum class Provider { CINEMETA, TMDB }
 
 enum class Clock(val label: Int) { STACKED(R.string.clock_stacked), LINE(R.string.clock_line) }
 
-enum class Visual(val label: Int) { ALCHEMY(R.string.visual_alchemy), BARS(R.string.visual_bars), OFF(R.string.visual_off) }
+enum class Visual(val label: Int) { ALCHEMY(R.string.visual_ribbons), AURORA(R.string.visual_lights), OFF(R.string.visual_off) }
 
 /** Everything the user has chosen. Stored on the device only. */
 class Prefs(context: Context) {
@@ -68,6 +68,11 @@ class Prefs(context: Context) {
     var visual: Visual
         get() = read<Visual>("visual") ?: Visual.ALCHEMY
         set(value) = write("visual", value.name)
+
+    /** Seconds without a key on Home, while music plays, until its picture opens by itself. 0: never. */
+    var opensAfter: Int
+        get() = store.getString("opens_after", null)?.toIntOrNull() ?: 30
+        set(value) = write("opens_after", "$value")
 
     var showRatings: Boolean
         get() = store.getBoolean("ratings", true)

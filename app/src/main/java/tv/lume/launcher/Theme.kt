@@ -13,6 +13,8 @@ import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.Drawable
 import java.io.File
 import kotlin.math.pow
@@ -77,13 +79,15 @@ data class Palette(
     val background: Int, val card: Int, val panel: Int, val muted: Int, val faint: Int,
     /** The fill of whatever has the focus, and the text on it. */
     val focus: Int, val onFocus: Int,
-    val selected: Int, val accent: Int, val edge: Int,
+    val selected: Int, val accent: Int,
+    /** How bright the background gets anywhere. */
+    val ceiling: Double,
 ) {
     companion object {
         /** [low] and [high] are the darkest and brightest parts of the background, [vivid] its liveliest colour. */
         fun of(style: Style, low: Int, high: Int, vivid: Int): Palette {
-            val card = when (style) { Style.FLAT -> Tone.mix(low, Tone.WHITE, 0.08f); Style.GLASS -> 0x24FFFFFF; Style.ADAPTIVE -> Tone.mix(low, vivid, 0.20f) }
-            val panel = when (style) { Style.FLAT -> Tone.mix(low, Tone.WHITE, 0.045f); Style.GLASS -> 0x1CFFFFFF; Style.ADAPTIVE -> Tone.mix(low, vivid, 0.12f) }
+            val card = when (style) { Style.FLAT -> Tone.mix(low, Tone.WHITE, 0.08f); Style.GLASS -> Gloss.PEAK; Style.ADAPTIVE -> Tone.mix(low, vivid, 0.20f) }
+            val panel = when (style) { Style.FLAT -> Tone.mix(low, Tone.WHITE, 0.045f); Style.GLASS -> Gloss.PEAK; Style.ADAPTIVE -> Tone.mix(low, vivid, 0.12f) }
             // Whatever text may land on; the brightest of them decides.
             val worst = listOf(high, Tone.over(card, high), Tone.over(panel, high)).maxBy(Tone::luminance)
             return Palette(
@@ -92,7 +96,7 @@ data class Palette(
                 focus = if (style == Style.ADAPTIVE) Tone.lift(Tone.mix(vivid, Tone.WHITE, 0.35f), worst) else Tone.WHITE,
                 onFocus = 0xFF0B0D12.toInt(),
                 selected = if (style == Style.ADAPTIVE) (vivid and 0xFFFFFF) or (0x59 shl 24) else 0x2EFFFFFF,
-                accent = Tone.lift(vivid, worst), edge = if (style == Style.GLASS) 0x30FFFFFF else 0,
+                accent = Tone.lift(vivid, worst), ceiling = Tone.luminance(high),
             )
         }
     }
@@ -116,7 +120,8 @@ object Look {
     val onFocus get() = now.onFocus
     val selected get() = now.selected
     val accent get() = now.accent
-    val edge get() = now.edge
+    val ceiling get() = now.ceiling
+    val glass get() = style == Style.GLASS
 
     fun use(prefs: Prefs, wall: Wall) { style = prefs.style; now = Palette.of(style, wall.low, wall.high, wall.vivid) }
 }
@@ -140,28 +145,37 @@ enum class Preset(val label: Int, val base: Int, val top: Int, val bottom: Int, 
     MOSS(R.string.wall_moss, 0x10231B, 0x10231B, 0x10231B, 0x7FD6A0, 0xC9D65A);
 
     val low get() = solid(base)
-    val high get() = listOf(base, top, bottom).map(::solid).maxBy(Tone::luminance)
-    val wall get() = Wall(low, high, solid(vivid), solid(second)) { Glow(this) }
+    private val plain get() = top == base && bottom == base
+    fun high(style: Style) = if (style == Style.GLASS) lamps().maxBy(Tone::luminance) else listOf(base, top, bottom).map(::solid).maxBy(Tone::luminance)
+    fun wall(style: Style) = Wall(low, high(style), solid(vivid), solid(second)) { Glow(this, style == Style.GLASS) }
+
+    /** Through glass there has to be something to see: the background's own colours, as bright as text on glass allows. */
+    private fun lamps() = listOf(vivid, second, top).map { c ->
+        var t = if (plain) 0.30f else 0.62f
+        while (t > 0.05f && Tone.contrast(Tone.WHITE, Tone.over(Gloss.PEAK, Tone.mix(low, solid(c), t))) < 4.8) t -= 0.02f
+        Tone.mix(low, solid(c), t)
+    }
 
     private fun solid(rgb: Int) = rgb or (0xFF shl 24)
 
-    private class Glow(private val p: Preset) : Drawable() {
-        private val plain = p.top == p.base && p.bottom == p.base
-        private val a = Paint(Paint.DITHER_FLAG)
-        private val b = Paint(Paint.DITHER_FLAG)
+    private class Glow(private val p: Preset, private val glass: Boolean) : Drawable() {
+        private val lights = ArrayList<Paint>()
 
         override fun onBoundsChange(r: Rect) {
             if (r.isEmpty) return
-            fun light(x: Float, y: Float, size: Float, c: Int) = RadialGradient(r.left + r.width() * x, r.top + r.height() * y, r.width() * size, p.solid(c), c, Shader.TileMode.CLAMP)
-            a.shader = light(0.88f, -0.05f, 0.75f, p.top)
-            b.shader = light(0.08f, 1.08f, 0.62f, p.bottom)
+            lights.clear()
+            fun light(x: Float, y: Float, size: Float, c: Int) { lights += Paint(Paint.DITHER_FLAG).apply { shader = RadialGradient(r.left + r.width() * x, r.top + r.height() * y, r.width() * size, p.solid(c), c and 0xFFFFFF, Shader.TileMode.CLAMP) } }
+            if (glass) {
+                val (one, two, three) = p.lamps()
+                light(0.52f, 1.02f, 0.42f, three); light(0.90f, 0.10f, 0.50f, two); light(0.06f, 0.86f, 0.46f, one)
+            } else if (!p.plain) { light(0.88f, -0.05f, 0.75f, p.top); light(0.08f, 1.08f, 0.62f, p.bottom) }
         }
 
         override fun draw(canvas: Canvas) {
             canvas.save()
             canvas.clipRect(bounds)
             canvas.drawColor(p.solid(p.base))
-            if (!plain) { canvas.drawRect(bounds, a); canvas.drawRect(bounds, b) }
+            for (l in lights) canvas.drawRect(bounds, l)
             canvas.restore()
         }
 
@@ -183,27 +197,19 @@ object Walls {
         val prefs = Prefs(context)
         val colours = prefs.photo
         val file = photoFile(context)
-        if (prefs.background != PHOTO || colours == null || !file.exists()) { photo = null; return preset(prefs.background).wall }
+        if (prefs.background != PHOTO || colours == null || !file.exists()) { photo = null; return preset(prefs.background).wall(prefs.style) }
         val stamp = file.lastModified()
         val bitmap = photo?.takeIf { it.first == stamp }?.second
             ?: BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE })?.also { photo = stamp to it }
-            ?: return Preset.INK.wall
+            ?: return Preset.INK.wall(prefs.style)
+        // Glass lightens whatever is under it, so under glass the photo is darker.
+        if (prefs.style == Style.GLASS) return Wall(colours[0], Tone.mix(colours[1], Tone.BLACK, 0.30f), colours[2], colours[3]) {
+            LayerDrawable(arrayOf(BitmapDrawable(context.resources, bitmap), ColorDrawable(0x4D shl 24)))
+        }
         return Wall(colours[0], colours[1], colours[2], colours[3]) { BitmapDrawable(context.resources, bitmap) }
     }
 
     fun preset(name: String) = Preset.entries.firstOrNull { it.name == name } ?: Preset.INK
-
-    /** The background as seen through frosted glass. Tiny, worked out once, and smooth when enlarged. */
-    fun frost(context: Context): Bitmap {
-        val prefs = Prefs(context)
-        val saved = if (prefs.background == PHOTO) BitmapFactory.decodeFile(photoFile(context).path, BitmapFactory.Options().apply { inSampleSize = 8 }) else null
-        if (saved == null) return Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888).also { small ->
-            preset(prefs.background).wall.picture().run { setBounds(0, 0, 64, 36); draw(Canvas(small)) }
-        }
-        var out = Bitmap.createScaledBitmap(saved, 64, 36, true)
-        for (w in listOf(24, 12, 24, 64)) out = Bitmap.createScaledBitmap(out, w, w * 9 / 16, true)
-        return out
-    }
 }
 
 /** The liveliest colours of a picture, bright enough to be seen on black. */

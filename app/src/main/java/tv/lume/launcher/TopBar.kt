@@ -31,6 +31,8 @@ class TopBar(context: Context, shown: List<Tab>, private val onPick: (Tab, enter
 
     init {
         val left = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        // One bar of glass holds the whole menu.
+        if (Look.glass) { left.background = Plate(resources.displayMetrics.density, dp(m.barHeight) / 2f); left.setPadding(dp(1), 0, 0, 0) }
         shown.forEach { tab ->
             val view = if (tab == Tab.SEARCH) icon(R.drawable.ic_search, context.getString(R.string.tab_search)) else text(
                 context.getString(when (tab) {
@@ -44,7 +46,7 @@ class TopBar(context: Context, shown: List<Tab>, private val onPick: (Tab, enter
             // Resting on a tab opens it; sliding past doesn't.
             view.setOnFocusChangeListener { _, has -> if (has) settle.start(tab) else settle.cancel() }
             tabs[tab] = view
-            left.addView(view, LinearLayout.LayoutParams(if (tab == Tab.SEARCH) dp(HEIGHT) else LinearLayout.LayoutParams.WRAP_CONTENT, dp(HEIGHT)).apply { marginEnd = dp(4) })
+            left.addView(view, LinearLayout.LayoutParams(if (tab == Tab.SEARCH) dp(HEIGHT) else LinearLayout.LayoutParams.WRAP_CONTENT, dp(HEIGHT)).apply { marginEnd = if (!Look.glass) dp(4) else if (tab == shown.last()) dp(1) else dp(2) })
         }
         // The first label's text, not its pill, lines up with the rows below.
         addView(left, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.START).apply { marginStart = dp(m.marginX - 9f) })
@@ -62,7 +64,7 @@ class TopBar(context: Context, shown: List<Tab>, private val onPick: (Tab, enter
             fontFeatureSettings = "tnum"
         }
         right.addView(clock, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(14) })
-        right.addView(icon(R.drawable.ic_settings, context.getString(R.string.settings)).apply { setOnClickListener { onSettings() } }, LinearLayout.LayoutParams(dp(HEIGHT), dp(HEIGHT)))
+        right.addView(icon(R.drawable.ic_settings, context.getString(R.string.settings)).apply { if (Look.glass) background = pill(context, Look.card); setOnClickListener { onSettings() } }, LinearLayout.LayoutParams(dp(HEIGHT), dp(HEIGHT)))
         addView(right, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.END).apply { marginEnd = dp(m.marginX - 9f) })
     }
 
@@ -110,7 +112,7 @@ class TopBar(context: Context, shown: List<Tab>, private val onPick: (Tab, enter
             fun shape(color: Int) = GradientDrawable().apply { cornerRadius = context.dp(HEIGHT) / 2f; setColor(color) }
             addState(intArrayOf(android.R.attr.state_focused), shape(Look.focus))
             addState(intArrayOf(android.R.attr.state_selected), shape(Look.selected))
-            addState(intArrayOf(), shape(idle))
+            addState(intArrayOf(), if (idle != 0 && Look.glass) Plate(context.resources.displayMetrics.density, context.dp(HEIGHT) / 2f) else shape(idle))
         }
 
         val colours get() = ColorStateList(

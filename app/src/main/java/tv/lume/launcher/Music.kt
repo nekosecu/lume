@@ -130,16 +130,17 @@ class Music(private val context: Context, private val onChange: () -> Unit) {
 
 /** How loud each part of the sound is, low notes first, 0 to 1. */
 object Bands {
-    fun from(fft: ByteArray, count: Int): FloatArray {
-        val bins = fft.size / 2
+    /** [loud]: how loud each step of pitch is, as [Spectrum] gives it. */
+    fun from(loud: FloatArray, count: Int): FloatArray {
+        val bins = loud.size
         // Equal steps in pitch, not in hertz, up to about 16 kHz; each band at least one bin.
         val top = bins * 0.68
         fun edge(i: Int) = maxOf(top.pow(i.toDouble() / count).toInt(), i + 1).coerceAtMost(bins - 1)
         return FloatArray(count) { i ->
             var peak = 0f
-            for (k in edge(i)..maxOf(edge(i), edge(i + 1) - 1)) peak = maxOf(peak, hypot(fft[2 * k].toFloat(), fft[2 * k + 1].toFloat()))
+            for (k in edge(i)..maxOf(edge(i), edge(i + 1) - 1)) peak = maxOf(peak, loud[k])
             // High notes carry less energy; lifted, or the right side would lie still.
-            val decibels = 20 * log10((peak / 128f).coerceAtLeast(1e-4f)) + 12f * i / count
+            val decibels = 20 * log10(peak.coerceAtLeast(1e-4f)) + 12f * i / count
             ((decibels + 42) / 42).coerceIn(0f, 1f)
         }
     }
@@ -171,8 +172,7 @@ class Sound(private val context: Context) {
 
     private var tap: Visualizer? = null
     private var heardAt = 0L
-    private var shape = FloatArray(VisualView.SHAPE)
-    @Volatile private var latest = Heard(FloatArray(VisualView.BANDS), shape)
+    @Volatile private var latest = Heard(FloatArray(VisualView.BANDS), FloatArray(VisualView.SHAPE))
 
     fun start() {
         if (!allowed(context) || tap != null) return
@@ -180,15 +180,37 @@ class Sound(private val context: Context) {
             Visualizer(0).apply {
                 captureSize = 1024.coerceIn(Visualizer.getCaptureSizeRange()[0], Visualizer.getCaptureSizeRange()[1])
                 setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(v: Visualizer, data: ByteArray, rate: Int) { shape = Bands.shape(data, VisualView.SHAPE) }
-                    override fun onFftDataCapture(v: Visualizer, data: ByteArray, rate: Int) {
-                        if (data.any { it.toInt() !in -1..1 }) heardAt = SystemClock.elapsedRealtime()
-                        latest = Heard(Bands.from(data, VisualView.BANDS), shape)
+                    override fun onWaveFormDataCapture(v: Visualizer, data: ByteArray, rate: Int) {
+                        val lift = ceiling.of(data, 1f / 20)
+                        if (ceiling.peak > 1) heardAt = SystemClock.elapsedRealtime()
+                        latest = Heard(Bands.from(spectrum.of(data, lift), VisualView.BANDS), Bands.shape(data, VisualView.SHAPE))
+                        scale(v)
                     }
-                }, Visualizer.getMaxCaptureRate(), true, true)
+                    override fun onFftDataCapture(v: Visualizer, data: ByteArray, rate: Int) = Unit
+                }, Visualizer.getMaxCaptureRate(), true, false)
+                measurementMode = Visualizer.MEASUREMENT_MODE_PEAK_RMS
+                scalingMode = Visualizer.SCALING_MODE_AS_PLAYED; asPlayed = true; faint = 0; ceiling.forget()
                 enabled = true
             }
         }.getOrNull()
+    }
+
+    private val spectrum = Spectrum()
+    private val ceiling = Ceiling()
+    private val measured = Visualizer.MeasurementPeakRms()
+    private var asPlayed = true
+    private var faint = 0
+
+    /**
+     * By default Android raises every scrap of sound to about the same height, and the drums drown in it. So the sound is
+     * taken as it is played; only when the TV is turned down so far that eight bits hold next to nothing is Android's
+     * raising the lesser evil.
+     */
+    private fun scale(v: Visualizer) {
+        if (asPlayed) { faint = if (ceiling.peak < 8) faint + 1 else 0; if (faint < 80) return }
+        else { if (++faint < 20) return; faint = 0; if (v.getMeasurementPeakRms(measured) != Visualizer.SUCCESS || measured.mPeak < -2000) return }
+        asPlayed = !asPlayed; faint = 0; ceiling.forget()
+        runCatching { v.scalingMode = if (asPlayed) Visualizer.SCALING_MODE_AS_PLAYED else Visualizer.SCALING_MODE_NORMALIZED }
     }
 
     fun stop() { runCatching { tap?.enabled = false; tap?.release() }; tap = null; heardAt = 0 }

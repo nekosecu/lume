@@ -18,14 +18,17 @@ import kotlin.math.sqrt
  * The moving picture of the screensaver, drawn entirely by the graphics chip at 540 lines and enlarged by
  * the display hardware, so that it costs the processor next to nothing.
  *
- * Alchemy feeds each picture back into the next one, carried on a little and faded: that is where its
- * trails come from. Bars are drawn afresh each time. [Mode.CALM] is the same silk at rest,
- * the ground for the clock: slower, dimmer and deaf. [Mode.GLOW] is three soft lights, for those who want no visualisation.
+ * There are two pictures, silk and northern lights; [Mode.MUSIC] shows the one that [lights] asks for, and a change of
+ * mind is faded into. Silk feeds each picture
+ * back into the next one, carried on a little and faded: that is where its trails come from. [Mode.CALM] is silk at rest, the
+ * ground for the clock: slower, dimmer and deaf. [Mode.GLOW] is three soft lights, for those who want no visualisation.
  */
 class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Renderer, Choreographer.FrameCallback {
-    enum class Mode { ALCHEMY, CALM, BARS, GLOW }
+    enum class Mode { MUSIC, CALM, GLOW }
 
     @Volatile var mode = Mode.GLOW
+        set(value) { if (field != value) { field = value; pace() } }
+    @Volatile var lights = false
     /** Three colours; a change is faded into. */
     @Volatile var colours = intArrayOf(0xFFFF9A3D.toInt(), 0xFF6A4BE0.toInt(), 0xFFD5456A.toInt())
     /** Asked for every frame: the bands, or null when there is no sound to be had. */
@@ -36,7 +39,6 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
     fun change(step: Int = 1) { wanted += step }
 
     private var running = false
-    private var frame = 0
     /** 2 on a device that can't keep up: an even thirty pictures a second look calmer than an uneven sixty. */
     @Volatile private var every = 1
     private var usual = 0.017f
@@ -53,14 +55,24 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
         if (h > LINES) holder.setFixedSize(LINES * w / h, LINES)
     }
 
-    fun start() { if (running) return; running = true; onResume(); Choreographer.getInstance().postFrameCallback(this) }
+    fun start() { if (running) return; running = true; onResume(); pace() }
     fun stop() { if (!running) return; running = false; Choreographer.getInstance().removeFrameCallback(this); onPause() }
+
+    /** At full speed the drawing thread keeps time by itself; the main thread has to wake only for the slower paces. */
+    private fun pace() {
+        Choreographer.getInstance().removeFrameCallback(this)
+        if (!running) return
+        val full = mode == Mode.MUSIC && every == 1
+        renderMode = if (full) RENDERMODE_CONTINUOUSLY else RENDERMODE_WHEN_DIRTY
+        if (!full) Choreographer.getInstance().postFrameCallback(this)
+    }
 
     override fun doFrame(time: Long) {
         if (!running) return
+        requestRender()
         // The glow hardly moves: ten pictures a second are plenty. Silk at rest is slow enough for thirty.
-        if (++frame % (when (mode) { Mode.GLOW -> 6; Mode.CALM -> 2; else -> every }) == 0) requestRender()
-        Choreographer.getInstance().postFrameCallback(this)
+        // The next one falls on the first tick of the screen after this many milliseconds.
+        Choreographer.getInstance().postFrameCallbackDelayed(this, if (mode == Mode.GLOW) 92 else 25)
     }
 
     // ---- From here on, the drawing thread ----
@@ -71,11 +83,19 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
         val last = at("last"); val data = at("data"); val time = at("time"); val aspect = at("aspect"); val bass = at("bass"); val pace = at("pace")
         val c1 = at("c1"); val c2 = at("c2"); val c3 = at("c3"); val flow = at("flow")
         val shape = at("shape"); val weave = at("weave"); val effect = at("effect"); val sound = at("sound"); val punch = at("punch"); val flash = at("flash"); val peel = at("peel"); val curve = at("curve"); val flare = IntArray(2) { at("flare$it") }; val clock = at("clock"); val pulse = at("pulse"); val air = at("air"); val dim = at("dim")
-        val share = at("share"); val k = at("k"); val strand = at("strand"); val tint = at("tint"); val tall = at("tall")
+        val share = at("share"); val sky = at("sky"); val amount = at("amount"); val k = at("k"); val strand = at("strand"); val tint = at("tint"); val tall = at("tall")
         val where = IntArray(3) { at("where$it") }; val blow = IntArray(3) { at("blow$it") }
     }
 
-    private val programs = arrayOfNulls<Paint>(Mode.entries.size)
+    private var trails: Paint? = null
+    private var glow: Paint? = null
+    private var aurora: Paint? = null
+    /** How much there is of the silk and of the northern lights. */
+    private val amount = FloatArray(2)
+    /** The lights are soft and slow: half the lines and every other picture are enough. */
+    private var sky = 0
+    private var skyBuffer = 0
+    private var skip = false
     private var copy: Paint? = null
     private val alchemy = Alchemy()
     private var thread: Paint? = null
@@ -106,7 +126,7 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
     private val square = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        Mode.entries.forEach { programs[it.ordinal] = program(SHARED + when (it) { Mode.ALCHEMY, Mode.CALM -> FLOW; Mode.BARS -> BARS; Mode.GLOW -> GLOW }) }
+        trails = program(SHARED + FLOW); glow = program(SHARED + GLOW); aurora = program(AURORA)
         copy = program(SHARED + COPY)
         thread = program(SHARED + THREAD, SPIN)
         light = program(SHARED + GLIMMER, LIGHT)
@@ -121,40 +141,51 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         w = width; h = height
-        if (buffers[0] != 0) { glDeleteFramebuffers(2, buffers, 0); glDeleteTextures(2, canvases, 0) }
+        if (buffers[0] != 0) { glDeleteFramebuffers(2, buffers, 0); glDeleteTextures(2, canvases, 0); glDeleteFramebuffers(1, intArrayOf(skyBuffer), 0); glDeleteTextures(1, intArrayOf(sky), 0) }
         glGenTextures(2, canvases, 0); glGenFramebuffers(2, buffers, 0)
-        for (i in 0..1) {
-            glBindTexture(GL_TEXTURE_2D, canvases[i])
-            smooth()
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
-            glBindFramebuffer(GL_FRAMEBUFFER, buffers[i])
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvases[i], 0)
-            glClearColor(0f, 0f, 0f, 1f); glClear(GL_COLOR_BUFFER_BIT)
-        }
+        for (i in 0..1) canvas(canvases[i], buffers[i], w, h)
+        val one = IntArray(1)
+        glGenTextures(1, one, 0); sky = one[0]
+        glGenFramebuffers(1, one, 0); skyBuffer = one[0]
+        canvas(sky, skyBuffer, w / 2, h / 2)
+    }
+
+    private fun canvas(texture: Int, buffer: Int, w: Int, h: Int) {
+        glBindTexture(GL_TEXTURE_2D, texture)
+        smooth()
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
+        glBindFramebuffer(GL_FRAMEBUFFER, buffer)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0)
+        glClearColor(0f, 0f, 0f, 1f); glClear(GL_COLOR_BUFFER_BIT)
     }
 
     override fun onDrawFrame(gl: GL10?) {
         val now = SystemClock.elapsedRealtime()
         val step = ((now - lastAt) / 1000f).coerceIn(0.001f, 0.1f); lastAt = now
         val seconds = (now - startedAt) / 1000f
-        if (this.mode == Mode.GLOW || this.mode == Mode.CALM || seconds < 3) usual = 0.017f else { usual += (step - usual) * 0.01f; if (usual > 0.0195f) every = 2 }
+        if (this.mode == Mode.GLOW || this.mode == Mode.CALM || seconds < 3) usual = 0.017f else { usual += (step - usual) * 0.01f; if (every == 1 && usual > 0.0195f) { every = 2; post { pace() } } }
         val mode = mode
-        val silk = mode == Mode.ALCHEMY || mode == Mode.CALM
+        val music = mode == Mode.MUSIC
         listen(seconds, step, mode == Mode.CALM)
         val asked = wanted
         if (asked != served) { alchemy.move(if (asked > served) 1 else -1); served = asked }
-        if (silk) alchemy.step(step, beat, mode == Mode.CALM, before?.shape)
         aim(step * if (mode == Mode.CALM) 0.12f else 1.6f)
-        glViewport(0, 0, w, h)
-        glBindFramebuffer(GL_FRAMEBUFFER, if (silk) buffers[turn] else 0)
-        paint(programs[mode.ordinal], canvases[1 - turn], seconds, step)
-        if (silk) thread?.let { spin(it) }
-        if (!silk) return
-        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        if (mode == Mode.GLOW) { onto(0, w, h); return paint(glow, 0, seconds, step) }
+
+        alchemy.step(step, beat, mode == Mode.CALM, before?.shape)
+        turnTo(0, !(music && lights), step); turnTo(1, music && lights, step)
+        val threads = amount[0] > 0f
+        skip = !skip
+        val far = aurora
+        if (amount[1] > 0f && !skip && far != null) { onto(skyBuffer, w / 2, h / 2); silk(far); paint(far, 0, seconds, step) }
+        if (threads) { onto(buffers[turn], w, h); paint(trails, canvases[1 - turn], seconds, step); thread?.let { spin(it) } }
+        onto(0, w, h)
         paint(copy, canvases[turn], seconds, step)
-        light?.let { scatter(it) }
-        turn = 1 - turn
+        if (threads) { light?.let { scatter(it) }; turn = 1 - turn }
     }
+
+    private fun turnTo(i: Int, on: Boolean, step: Float) { val by = step / 1.4f; amount[i] = (amount[i] + if (on) by else -by).coerceIn(0f, 1f) }
+    private fun onto(buffer: Int, w: Int, h: Int) { glBindFramebuffer(GL_FRAMEBUFFER, buffer); glViewport(0, 0, w, h) }
 
     private fun bass() = (bands[0] + bands[1] + bands[2] + bands[3] + bands[4]) / 5
 
@@ -163,6 +194,7 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
         glUseProgram(p.id)
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, last); glUniform1i(p.last, 0)
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, texture); glUniform1i(p.data, 1)
+        if (p.sky >= 0) { glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, sky); glUniform1i(p.sky, 2); glUniform2fv(p.amount, 1, amount, 0); glUniform3fv(p.air, 1, alchemy.air, 0) }
         // Long sessions would wear out the shaders' arithmetic; every motion repeats well before this.
         glUniform1f(p.time, seconds % 3600f)
         glUniform1f(p.aspect, w.toFloat() / h)
@@ -212,7 +244,7 @@ class VisualView(context: Context) : GLSurfaceView(context), GLSurfaceView.Rende
         silk(p)
         // The lights go with the silk, but a blow that runs along a thread passes under it.
         for (blow in p.blow) glUniform4f(blow, 0f, 0f, 0f, 0f)
-        glUniform1f(p.tall, h.toFloat())
+        glUniform1f(p.tall, h.toFloat()); glUniform1f(p.share, amount[0])
         glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE)
         glEnableVertexAttribArray(0); glEnableVertexAttribArray(1)
         sparks.position(0); glVertexAttribPointer(0, 2, GL_FLOAT, false, Alchemy.EACH * 4, sparks)
@@ -453,7 +485,7 @@ void main() {
 
         private const val GLIMMER = """
 varying vec2 v;
-uniform float tint;
+uniform float tint, share;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float r = dot(q, q);
@@ -461,32 +493,60 @@ void main() {
   float halo = max(exp(-r * 4.2) - 0.015, 0.0);
   // Warm, whatever the album's colours are, with a breath of the thread it belongs to.
   vec3 warm = mix(vec3(1.0, 0.70, 0.30), hue(v.y + tint), 0.30);
-  gl_FragColor = vec4((mix(warm, vec3(1.0, 0.97, 0.88), 0.80) * heart + warm * (halo * 0.34 + exp(-r * 12.0) * 0.22)) * v.x, 0.0);
+  gl_FragColor = vec4((mix(warm, vec3(1.0, 0.97, 0.88), 0.80) * heart + warm * (halo * 0.34 + exp(-r * 12.0) * 0.22)) * v.x * share, 0.0);
 }"""
 
-        /** Rounded columns, low notes to the left, standing on a dark mirror. */
-        private const val BARS = """
+        /**
+         * Northern lights: three curtains, one behind another, for the same three players as the threads. A curtain is a
+         * sheet with folds in it. Where a fold turns towards the eye, more of the sheet lies in one place and it shines;
+         * that alone gives it depth. Rays stand in it, as tall as the notes that belong there are loud.
+         */
+        private const val AURORA = SHARED + """
+uniform vec4 shape, weave, effect;
+uniform vec3 sound, punch, flash, pulse, air;
+uniform vec4 where0, where1, where2, blow0, blow1, blow2;
+uniform float clock, tint;
+float hash(float n) { return fract(sin(mod(n, 311.0) * 12.9898) * 43758.5453); }
+float noise(float x) { float i = floor(x), f = x - i; return mix(hash(i), hash(i + 1.0), f * f * (3.0 - 2.0 * f)); }
+// Laid over one another, soft colours turn to mud; these start out purer than the album they come from.
+vec3 pure(vec3 c) { float least = min(c.r, min(c.g, c.b)); return max((c - 0.75 * least) * 1.15, 0.0); }
+vec3 curtain(float k, float o, float held, float hit, float lit, vec4 at, vec4 blow, float foot, float far) {
+  float s = uv.x * 2.0 - 1.0;
+  float x = s * 1.55 * far + k * 4.3;
+  float a = x * (0.9 + 0.35 * shape.z) + o * 0.30 + k * 2.1, b = x * 4.3 - o * 0.23 + k;
+  // How much of the sheet lies in this place.
+  float turned = 1.0 + 0.62 * cos(a) + 0.38 * cos(b);
+  float fold = x + 0.62 * sin(a) / (0.9 + 0.35 * shape.z) + 0.088 * sin(b);
+  float press = 0.50 / (0.30 + abs(turned));
+  vec4 d4 = s - at;
+  float wave = dot(exp(-d4 * d4 * 14.0) * abs(blow), vec4(1.0));
+  float y0 = foot + (0.35 + shape.x) * (0.16 * sin(x * 0.95 + o * 0.21 + k) + 0.07 * sin(x * 2.1 - o * 0.17)) + 0.05 * hit * sin(x * 1.4 + k) + 0.035 * wave
+           + 0.030 * sin(a) + 0.012 * cos(b);
+  float d = uv.y - y0;
+  float ray = 0.60 * noise(fold * 9.0 + o * 0.12) + 0.40 * noise(fold * 27.0 - o * 0.35);
+  ray = 0.22 + 1.05 * ray * ray + (0.25 * effect.w + 0.35 * air.z * step(1.5, k)) * (noise(fold * 41.0 + clock * 1.9) - 0.4);
+  float note = band(0.06 + 0.28 * k + 0.13 * (1.0 + sin(x * 1.1 + k * 2.0)));
+  float tall = (0.085 + 0.10 * held + 0.16 * note + 0.07 * hit + 0.08 * wave) * (0.45 + ray);
+  // A ray ends: it thins out quickly above its own height, and the sky over it stays black.
+  float rise = max(d, 0.0) / max(tall * 1.5, 0.03);
+  float up = exp(-rise * (0.55 + 0.45 * rise));
+  float hem = smoothstep(-0.045, 0.012, d);
+  float power = 1.75 * (0.34 + 0.42 * held + 0.55 * lit + 0.9 * wave) * press * hem;
+  float h = clamp(d / 0.42, 0.0, 1.0);
+  vec3 low = pure(hue(k * 0.33 + tint + 0.06 * x + 0.10 * air.x)), top = pure(hue(k * 0.33 + tint + 0.36));
+  vec3 c = mix(low, top, smoothstep(0.05, 0.75, h)) * up * ray;
+  // The lower edge burns brightest and nearly white.
+  c += mix(low, vec3(1.0), 0.22) * exp(-abs(d - 0.012) * 42.0) * (0.16 + 0.50 * ray) * (0.6 + 0.8 * lit);
+  return c * power;
+}
 void main() {
-  float x = (uv.x - 0.06) / 0.88;
-  float y = uv.y - 0.40;
-  vec3 col = hue(uv.x * 0.6 + time * 0.02) * (0.05 + 0.16 * bass) * exp(-abs(y) * 5.0);
-  if (x > 0.0 && x < 1.0) {
-    float n = 64.0;
-    float tall = 0.030 + band((floor(x * n) + 0.5) / n) * 0.46;
-    float pitch = 0.88 * aspect / n;
-    float side = pitch * 0.30;
-    float dx = (fract(x * n) - 0.5) * pitch;
-    vec3 c = hue(x * 0.62 + time * 0.03);
-    float d = length(vec2(dx, y - clamp(y, side, max(tall - side, side)))) - side;
-    col += c * 0.35 * exp(-max(d, 0.0) * 42.0) * tall;
-    col = mix(col, mix(c, vec3(1.0), 0.45 * clamp(y / 0.46, 0.0, 1.0)), 1.0 - smoothstep(-0.0009, 0.0009, d));
-    float below = -y - 0.012;
-    if (below > 0.0) {
-      float dm = length(vec2(dx, below - clamp(below, side, max(tall * 0.55 - side, side)))) - side;
-      col += c * 0.20 * exp(-below * 13.0) * (1.0 - smoothstep(-0.0015, 0.0015, dm));
-    }
-  }
-  gl_FragColor = vec4(col + grain(gl_FragCoord.xy), 1.0);
+  vec3 col = curtain(2.0, pulse.z, sound.z, punch.z, flash.z, where2, blow2, 0.62, 1.25) * 0.55
+           + curtain(1.0, pulse.y, sound.y, punch.y, flash.y, where1, blow1, 0.52, 1.0) * 0.85
+           + curtain(0.0, pulse.x, sound.x, punch.x, flash.x, where0, blow0, 0.43, 0.80);
+  // Air glows a little by itself, so that the hills have something to stand out against.
+  col += pure(c2) * 0.05 * exp(-abs(uv.y - 0.32) * 3.5) * (0.8 + 0.5 * bass);
+  col = 1.0 - exp(-col * 1.35);
+  gl_FragColor = vec4(col + grain(gl_FragCoord.xy + fract(time)), 1.0);
 }"""
 
         /** Three soft lights passing slowly behind one another. */
@@ -500,17 +560,52 @@ void main() {
   gl_FragColor = vec4(col * col * 1.4 + col * 0.35 + 0.012 + grain(gl_FragCoord.xy + fract(time)), 1.0);
 }"""
 
+/** Puts the picture together: the silk, or the lights with stars, hills and water. */
         private const val COPY = """
 uniform float dim;
+uniform sampler2D sky;
+uniform vec2 amount;    // silk, northern lights: both only while one gives way to the other
+uniform vec3 air;
+float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float ridge(float x) { return 0.262 + 0.030 * sin(x * 5.3 + 1.0) + 0.017 * sin(x * 12.7 + 0.4) + 0.006 * sin(x * 37.0) + 0.003 * sin(x * 83.0); }
+vec3 stars(vec2 p) {
+  vec2 grid = p * vec2(aspect, 1.0) * 26.0, cell = floor(grid);
+  float n = hash2(cell);
+  vec2 d = fract(grid) - 0.2 - 0.6 * vec2(hash2(cell + 7.0), hash2(cell + 19.0));
+  float shine = step(0.72, n) * exp(-dot(d, d) * 900.0) * (0.45 + 0.55 * sin(time * (0.6 + n) + n * 60.0) + 0.8 * air.z * step(0.9, n));
+  return vec3(0.85, 0.92, 1.0) * max(shine, 0.0);
+}
+vec3 view() {
+  float shore = 0.235;
+  float under = step(uv.y, shore), deep = max(shore - uv.y, 0.0);
+  // Water lies flat: ripples crowd towards the shore, and the music stirs them.
+  float z = 1.0 / (deep + 0.045);
+  float ripple = (sin(z * 5.0 + time * 1.3) + 0.6 * sin(z * 11.0 - time * 1.9 + uv.x * 9.0)) * under;
+  vec2 q = vec2(uv.x + ripple * (0.0016 + 0.010 * deep) * (1.0 + 2.2 * bass), mix(uv.y, shore + deep * 2.6 + 0.012 * ripple * deep * 8.0, under));
+  float land = smoothstep(ridge(q.x) + 0.0015, ridge(q.x) - 0.0015, q.y);
+  vec3 c = texture2D(sky, q).rgb;
+  c += stars(q) * (1.0 - min(dot(c, vec3(0.8)), 1.0)) * (1.0 - under);
+  c *= 1.0 - land * 0.985;
+  c *= mix(1.0, 0.62 * exp(-deep * 2.2), under);
+  // A thread of light where the water ends.
+  c += c2 * 0.16 * exp(-abs(uv.y - shore) * 420.0);
+  return c;
+}
 void main() {
-  vec3 c = texture2D(last, uv).rgb;
-  // Light from the upper left on what is taken for hills: brighter is higher.
-  vec3 behind = texture2D(last, uv + vec2(-0.0022 / aspect, 0.0022)).rgb;
-  float rise = dot(c - behind, vec3(0.35, 0.45, 0.20));
-  c *= clamp(1.0 + rise * 2.4, 0.6, 1.5);
-  c = mix(c, c * c * 1.65, 0.72);   // folds sink into the dark, crests stay bright
+  vec3 back = vec3(0.0);
+  if (amount.y > 0.0) back = view() * amount.y;
+  vec3 c = vec3(0.0);
+  if (amount.x > 0.0) {
+    c = texture2D(last, uv).rgb;
+    // Light from the upper left on what is taken for hills: brighter is higher.
+    vec3 behind = texture2D(last, uv + vec2(-0.0022 / aspect, 0.0022)).rgb;
+    float rise = dot(c - behind, vec3(0.35, 0.45, 0.20));
+    c *= clamp(1.0 + rise * 2.4, 0.6, 1.5);
+    c = mix(c, c * c * 1.65, 0.72) * dim * amount.x;   // folds sink into the dark, crests stay bright
+    back *= 1.0 - 0.75 * min(max(c.r, max(c.g, c.b)) * 1.6, 1.0);
+  }
   vec2 d = uv - 0.5;
-  gl_FragColor = vec4(c * dim * (1.0 - 0.75 * dot(d, d)) + grain(gl_FragCoord.xy + fract(time)), 1.0);
+  gl_FragColor = vec4((back + c) * (1.0 - 0.75 * dot(d, d)) + grain(gl_FragCoord.xy + fract(time)), 1.0);
 }"""
     }
 }
@@ -578,7 +673,8 @@ class Alchemy(private val random: kotlin.random.Random = kotlin.random.Random.De
         for (g in 0..2) {
             val hit = beat.hit[g]
             // What is strong should look much stronger, not a little.
-            aim[g] = maxOf(aim[g] - aim[g] * let, hit * sqrt(hit))
+            // Where nothing is struck, the cloth rises and falls with the swells of the held notes instead.
+            aim[g] = maxOf(aim[g] - aim[g] * let, hit * sqrt(hit), SWELL * beat.bed[g] * (1 - beat.struck) * (1 - rest))
             flash[g] += (aim[g] - flash[g]) * (seconds * 20f).coerceAtMost(1f)
             val stiff = STIFF[g]
             // In small steps: over one long picture, as at the start or when a cover is loading, the sum would run away and
@@ -762,6 +858,7 @@ class Alchemy(private val random: kotlin.random.Random = kotlin.random.Random.De
     }
 
     companion object { const val LIGHTS = 40; const val EACH = 6; const val HOLD = 45f; const val CHANGE = 16f; const val LIFE = 2.8f
+        private const val SWELL = 0.42f
         private val PACE = floatArrayOf(0.36f, 0.52f, 0.75f)
         /** How readily each thread follows: the bass is heavy. */
         private val STIFF = floatArrayOf(15f, 18f, 21f)

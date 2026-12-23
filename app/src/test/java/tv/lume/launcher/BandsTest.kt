@@ -8,13 +8,14 @@ import kotlin.math.sin
 
 class BandsTest {
     @Test fun `silence is flat and one note lights one place`() {
-        assertTrue(Bands.from(ByteArray(1024), 48).all { it == 0f })
-        val places = listOf(2, 10, 60, 300).map { bin -> Bands.from(ByteArray(1024).also { it[2 * bin] = 127 }, 48).let { b -> b.indices.maxBy { b[it] }.also { i -> assertTrue(b[i] > 0.9f) } } }
+        val spectrum = Spectrum()
+        assertTrue(Bands.from(spectrum.of(ByteArray(1024) { -128 }), 48).all { it == 0f })
+        val places = listOf(2, 10, 60, 300).map { bin -> Bands.from(spectrum.of(ByteArray(1024) { (128 + 127 * sin(it * 6.283185 * bin / 1024)).toInt().toByte() }), 48).let { b -> b.indices.maxBy { b[it] }.also { i -> assertTrue("${b[i]}", b[i] > 0.9f) } } }
         assertEquals("higher notes are further right", places.sorted().distinct(), places)
         assertTrue(places.first() < 6 && places.last() > 40)
     }
     @Test fun `any size and any data stays within bounds`() {
-        for (size in listOf(128, 256, 1024)) assertTrue(Bands.from(ByteArray(size) { -128 }, 48).all { it in 0f..1f })
+        for (size in listOf(128, 256, 1024)) assertTrue(Bands.from(Spectrum().of(ByteArray(size) { if (it % 7 < 3) 127 else -128 }), 48).all { it in 0f..1f })
         for (t in 0..200) assertTrue(Bands.calm(t / 3f, 48).all { it in 0f..1f })
     }
 

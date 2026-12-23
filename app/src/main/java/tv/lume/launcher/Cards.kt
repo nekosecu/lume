@@ -32,7 +32,7 @@ abstract class Card(context: Context, private val cardW: Int, private val cardH:
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = dp(2.5f).toFloat(); color = Look.focus
     }
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1).toFloat(); color = Look.edge }
+    private val gloss = if (Look.glass) Gloss(resources.displayMetrics.density) else null
     private var bitmap: Bitmap? = null
     private var fade: ValueAnimator? = null
     protected var artShown = 0f
@@ -81,13 +81,14 @@ abstract class Card(context: Context, private val cardW: Int, private val cardH:
     private val artBox = RectF()
 
     override fun onDraw(canvas: Canvas) {
-        if (artShown < 1f || artBox != box) canvas.drawRoundRect(box, radius, radius, fill)
+        val whole = artShown == 1f && artBox == box
+        if (!whole) if (gloss != null) gloss.draw(canvas, box, radius) else canvas.drawRoundRect(box, radius, radius, fill)
         if (artShown < 1f) drawEmpty(canvas)
         if (bitmap != null) {
             art.alpha = (artShown * 255).toInt()
             canvas.drawRoundRect(artBox, radius, radius, art)
         }
-        if (Look.edge != 0 && artBox != box) canvas.drawRoundRect(box.left + 1, box.top + 1, box.right - 1, box.bottom - 1, radius, radius, edge)
+        if (whole) gloss?.rim(canvas, box, radius)
         drawOver(canvas)
         if (isFocused) {
             val out = ring - ringPaint.strokeWidth / 2

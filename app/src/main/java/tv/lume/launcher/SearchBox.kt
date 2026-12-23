@@ -48,7 +48,7 @@ class SearchBox(context: Context, private val prefs: Prefs, private val withTitl
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(18), 0, dp(18), 0)
         background = StateListDrawable().apply {
-            fun shape(stroke: Int) = GradientDrawable().apply { cornerRadius = dp(HEIGHT / 2).toFloat(); setColor(Look.card); setStroke(dp(2), stroke) }
+            fun shape(stroke: Int) = if (Look.glass) Plate(resources.displayMetrics.density, dp(HEIGHT) / 2f, stroke) else GradientDrawable().apply { cornerRadius = dp(HEIGHT / 2).toFloat(); setColor(Look.card); setStroke(dp(2), stroke) }
             addState(intArrayOf(android.R.attr.state_focused), shape(Look.focus))
             addState(intArrayOf(), shape(0))
         }

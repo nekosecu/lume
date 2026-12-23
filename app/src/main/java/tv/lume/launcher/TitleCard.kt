@@ -32,6 +32,7 @@ class TitleCard(context: Context, private val words: Words, private val onClosed
         background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(-1) }
         visibility = View.GONE
     }
+    private lateinit var ground: Ground
     private var from: View? = null
     private var choices: () -> Rows = { Rows(emptyList(), emptyList()) }
     private var focused = 0
@@ -43,7 +44,7 @@ class TitleCard(context: Context, private val words: Words, private val onClosed
 
     init {
         visibility = View.GONE
-        setBackgroundColor(0xB3000000.toInt())
+        setBackgroundColor(if (Look.glass) 0x59000000 else 0xB3000000.toInt())
         val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -56,7 +57,7 @@ class TitleCard(context: Context, private val words: Words, private val onClosed
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { marginStart = -dp(12) })
         }
         val sheet = LinearLayout(context).apply {
-            background = Ground(this, dp(18).toFloat())
+            background = Ground(this, dp(if (Look.glass) 26 else 18).toFloat()).also { ground = it }
             clipChildren = false; clipToPadding = false
             setPadding(dp(pad) - poster.ring, dp(pad) - poster.ring + dp(4.5f), dp(pad), dp(pad) - poster.ring)
             addView(poster)
@@ -76,7 +77,7 @@ class TitleCard(context: Context, private val words: Words, private val onClosed
         visibility = View.VISIBLE
         animate().cancel()
         alpha = 0f
-        animate().alpha(1f).setDuration(150).start()
+        ground.look { if (isOpen) animate().alpha(1f).setDuration(150).start() }
     }
 
     /** The same title with more known about it: other apps may now be able to open it. */

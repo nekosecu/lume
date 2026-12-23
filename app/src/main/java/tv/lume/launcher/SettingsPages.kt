@@ -65,7 +65,7 @@ class SettingsPages(private val home: HomeActivity) {
         listOf(Choice(s(R.string.your_photo), s(R.string.photo_from), prefs.background == Walls.PHOTO, oneOf = true, wide = true, picture = { view ->
             if (prefs.photo == null) view.setImageDrawable(ColorDrawable(Look.card)) else view.setImageURI(Uri.fromFile(Walls.photoFile(home)))
         }) { panel.open(photos()) }) + Preset.entries.map { p ->
-            Choice(s(p.label), null, p.name == prefs.background, oneOf = true, keepOpen = true, wide = true, picture = { it.setImageDrawable(p.wall.picture()) }) {
+            Choice(s(p.label), null, p.name == prefs.background, oneOf = true, keepOpen = true, wide = true, picture = { it.setImageDrawable(p.wall(prefs.style).picture()) }) {
                 if (p.name != prefs.background) { prefs.background = p.name; home.rebuild(WALL) }
             }
         }
@@ -143,6 +143,7 @@ class SettingsPages(private val home: HomeActivity) {
     private fun screensaver() = PanelPage(s(R.string.screensaver), s(R.string.screensaver_note)) {
         listOf(
             Choice(s(R.string.preview), s(R.string.preview_detail), keepOpen = true) { home.launch(Intent(home, AmbientActivity::class.java)) },
+            Choice(s(R.string.opens_itself), after(prefs.opensAfter)) { panel.open(PanelPage(s(R.string.opens_itself), s(R.string.opens_itself_note)) { AFTER.map { Choice(after(it), null, it == prefs.opensAfter, oneOf = true, keepOpen = true) { prefs.opensAfter = it } } }) },
             Choice(s(R.string.clock), s(prefs.clock.label)) { panel.open(PanelPage(s(R.string.clock)) { Clock.entries.map { Choice(s(it.label), null, it == prefs.clock, oneOf = true, keepOpen = true) { prefs.clock = it } } }) },
             Choice(s(R.string.visual), s(prefs.visual.label)) { panel.open(PanelPage(s(R.string.visual)) { Visual.entries.map { Choice(s(it.label), null, it == prefs.visual, oneOf = true, keepOpen = true) { prefs.visual = it } } }) },
             Choice(s(R.string.show_playing), checked = Music.allowed(home), keepOpen = true) { home.launchFirst(listOf(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), Intent(Settings.ACTION_SETTINGS))) },
@@ -156,6 +157,8 @@ class SettingsPages(private val home: HomeActivity) {
         )
     }
 
+    private fun after(seconds: Int) = when { seconds == 0 -> s(R.string.opens_never); seconds < 60 -> s(R.string.opens_seconds, seconds); else -> s(R.string.opens_minutes, seconds / 60) }
+
     // ---- The rest ----
 
     private fun hiddenApps() = PanelPage(s(R.string.hidden_apps), s(if (prefs.hiddenApps.isEmpty()) R.string.hidden_apps_none else R.string.hidden_apps_note)) {
@@ -167,5 +170,5 @@ class SettingsPages(private val home: HomeActivity) {
         s(R.string.about_text), s(if (!home.cinema) R.string.about_apps else if (prefs.provider == Provider.TMDB) R.string.about_tmdb else R.string.about_cinemeta), s(R.string.about_covers),
     ).joinToString("\n\n")) { listOf(Choice(s(R.string.back), keepOpen = true) { panel.back() }) }
 
-    private companion object { const val STYLE = "style"; const val WALL = "wall"; const val SIZE = "size"; const val LANGUAGE = "language"; const val FILMS = "films" }
+    private companion object { val AFTER = listOf(15, 30, 60, 180, 0); const val STYLE = "style"; const val WALL = "wall"; const val SIZE = "size"; const val LANGUAGE = "language"; const val FILMS = "films" }
 }

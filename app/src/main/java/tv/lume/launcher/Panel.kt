@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -87,27 +88,38 @@ class ChoiceRow(context: Context, choice: Choice) : LinearLayout(context) {
     var onOk: (() -> Unit)? = null
 }
 
-/** The solid ground of panels: plain, or the blurred background seen through glass, lined up with the real one. */
+/** What panels stand on: plain, or thick glass over [frost], the blurred screen behind it, lined up with the real one. */
 class Ground(private val view: View, private val radius: Float = 0f) : Drawable() {
-    private val frost: Bitmap? = if (Look.style == Style.GLASS) Walls.frost(view.context) else null
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = view.dp(1).toFloat(); color = Look.edge }
+    var frost: Bitmap? = null
+        set(value) { field = value; invalidateSelf() }
+    private val gloss = if (Look.glass) Gloss(view.resources.displayMetrics.density) else null
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private val shape = android.graphics.Path()
+    private val box = RectF()
     private val screen = Rect()
 
-    override fun onBoundsChange(r: Rect) { shape.reset(); shape.addRoundRect(r.left * 1f, r.top * 1f, r.right * 1f, r.bottom * 1f, radius, radius, android.graphics.Path.Direction.CW) }
+    override fun onBoundsChange(r: Rect) { box.set(r); shape.reset(); shape.addRoundRect(box, radius, radius, android.graphics.Path.Direction.CW) }
 
     override fun draw(canvas: Canvas) {
-        if (frost == null) { paint.color = Look.panel; canvas.drawPath(shape, paint); return }
-        canvas.save()
-        canvas.clipPath(shape)
-        val all = view.resources.displayMetrics
-        screen.set(-view.left, -view.top, all.widthPixels - view.left, all.heightPixels - view.top)
-        paint.alpha = 255
-        canvas.drawBitmap(frost, null, screen, paint)
-        canvas.drawColor(Look.panel)
-        canvas.restore()
-        canvas.drawPath(shape, line)
+        if (gloss == null) { paint.color = Look.panel; canvas.drawPath(shape, paint); return }
+        val seen = frost
+        if (seen == null) { paint.color = Look.background; canvas.drawPath(shape, paint) } else {
+            canvas.save()
+            canvas.clipPath(shape)
+            val all = view.resources.displayMetrics
+            screen.set(-view.left, -view.top, all.widthPixels - view.left, all.heightPixels - view.top)
+            paint.alpha = 255
+            canvas.drawBitmap(seen, null, screen, paint)
+            canvas.restore()
+        }
+        gloss.draw(canvas, box, radius)
+    }
+
+    /** Looks at the screen before the panel covers it, then lets it in. Other styles have nothing to wait for. */
+    fun look(then: () -> Unit) {
+        val activity = view.context as? android.app.Activity
+        if (gloss == null || activity == null) return then()
+        Frost.take(activity) { frost = it; then() }
     }
 
     override fun setAlpha(alpha: Int) {}
@@ -128,9 +140,9 @@ class Panel(context: Context, private val onClosed: () -> Unit) : FrameLayout(co
         setTextColor(Look.TEXT); textSize = 22f; typeface = Look.medium; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
     }
     private val note = TextView(context).apply { setTextColor(Look.muted); textSize = 13f; setLineSpacing(0f, 1.15f) }
-    private val sheet = LinearLayout(context).apply {
+    private val sheet: LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = Ground(this)
+        background = Ground(this, if (Look.glass) dp(24).toFloat() else 0f)
         setPadding(dp(20), dp(28), dp(20), 0)
         addView(title, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(12); marginEnd = dp(12) })
         addView(note, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(12); marginEnd = dp(12); topMargin = dp(8) })
@@ -144,8 +156,9 @@ class Panel(context: Context, private val onClosed: () -> Unit) : FrameLayout(co
 
     init {
         visibility = View.GONE
-        setBackgroundColor(0x8C000000.toInt())
-        addView(sheet, LayoutParams(dp(348), LayoutParams.MATCH_PARENT, Gravity.END))
+        // Glass that lets nothing through is no glass: under it the screen is dimmed less, and the sheet floats.
+        setBackgroundColor(if (Look.glass) 0x40000000 else 0x8C000000.toInt())
+        addView(sheet, LayoutParams(dp(348), LayoutParams.MATCH_PARENT, Gravity.END).apply { if (Look.glass) setMargins(0, dp(14), dp(14), dp(14)) })
     }
 
     /** [still] is for a screen that was just rebuilt with the panel open: it is simply there again. */
@@ -156,11 +169,21 @@ class Panel(context: Context, private val onClosed: () -> Unit) : FrameLayout(co
         draw()
         if (!first) return
         visibility = View.VISIBLE
-        if (still) return
+        val ground = sheet.background as Ground
+        animate().cancel()
+        if (still) {
+            // Just rebuilt: the screen behind has to be drawn once before there is anything to see through the glass.
+            if (Look.glass) { alpha = 0f; postDelayed({ ground.look { alpha = 1f } }, 60) }
+            return
+        }
         alpha = 0f
         sheet.translationX = dp(60).toFloat()
-        animate().alpha(1f).setDuration(150).withEndAction(null).start()
-        sheet.animate().translationX(0f).setDuration(180).start()
+        ground.look {
+            if (isOpen) {
+                animate().alpha(1f).setDuration(150).withEndAction(null).start()
+                sheet.animate().translationX(0f).setDuration(180).start()
+            }
+        }
     }
 
     fun back() {

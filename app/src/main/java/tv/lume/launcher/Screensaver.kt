@@ -6,9 +6,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -38,7 +38,7 @@ class Screensaver : DreamService() {
         // The remote skips and pauses the music here too; any other key, and any key over the clock, still wakes the TV.
         isInteractive = true
         isFullscreen = true
-        setContentView(Ambient(Scale.context(this)).also { view = it })
+        setContentView(Ambient(Scale.context(this)).also { view = it; it.unasked = true })
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -58,17 +58,27 @@ class AmbientActivity : Activity() {
     override fun attachBaseContext(base: Context) { super.attachBaseContext(base); Scale.apply(this, base) }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        setContentView(Ambient(this).also { view = it })
+        val alone = intent.getBooleanExtra(ALONE, false)
+        setContentView(Ambient(this).also { view = it; it.unasked = alone })
+        // Only for as long as there is music: after that the TV may go to sleep as it always does.
+        view.onPlaying = { on -> if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    override fun onStart() { super.onStart(); view.start(); view.hint() }
+    override fun onStart() { super.onStart(); view.start(); if (!view.unasked) view.hint() }
     override fun onStop() { view.stop(); super.onStop() }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (Ambient.elsewhere(event)) return super.dispatchKeyEvent(event)
-        if (!view.key(event, true) && event.action == KeyEvent.ACTION_UP) finish()
+        if (!view.key(event, !intent.getBooleanExtra(ALONE, false)) && event.action == KeyEvent.ACTION_UP) finish()
         return true
+    }
+    override fun finish() { super.finish(); fade(this) }
+
+    companion object {
+        /** It opened by itself, not by a key. */
+        const val ALONE = "alone"
+        @Suppress("DEPRECATION")
+        fun fade(from: Activity) = from.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 }
 
@@ -80,6 +90,10 @@ class Ambient(context: Context) : FrameLayout(context) {
     private val face = Face(context)
     private val music = Music(context.applicationContext) { update() }
     private val sound = Sound(context.applicationContext)
+    var onPlaying: (Boolean) -> Unit = {}
+    /** Nobody asked for this picture, so nobody is thinking of its keys: the first one only shows what they do. */
+    var unasked = false
+    private var swallow = 0
     private var running = false
     private var tinted: Bitmap? = null
     private var song: String? = null
@@ -118,6 +132,7 @@ class Ambient(context: Context) : FrameLayout(context) {
         val now = SystemClock.uptimeMillis()
         if (music.playing) { held = false; until = maxOf(until, now + 3_000) }
         else if (!held && now < until) { removeCallbacks(settle); postDelayed(settle, until - now + 20) }
+        onPlaying(music.playing)
         val track = music.track?.takeIf { music.playing || (held && music.paused) || now < until }
         if (track?.title != song) { if (song != null && track != null) visual.change(); song = track?.title; target = -1 }
         if (track?.art !== tinted) { tinted = track?.art; cover = tinted?.let(Colours::of) ?: rests[0] }
@@ -125,11 +140,8 @@ class Ambient(context: Context) : FrameLayout(context) {
         face.paused = track != null && held
         face.show(track, cover[0]) { if (target >= 0) target else music.position }
         if (track == null) dress() else visual.colours = cover
-        visual.mode = if (track == null) VisualView.Mode.CALM else when (prefs.visual) {
-            Visual.ALCHEMY -> VisualView.Mode.ALCHEMY
-            Visual.BARS -> VisualView.Mode.BARS
-            Visual.OFF -> VisualView.Mode.GLOW
-        }
+        visual.lights = prefs.visual == Visual.AURORA
+        visual.mode = if (track == null) VisualView.Mode.CALM else if (prefs.visual == Visual.OFF) VisualView.Mode.GLOW else VisualView.Mode.MUSIC
     }
 
     // ---- The remote ----
@@ -143,11 +155,13 @@ class Ambient(context: Context) : FrameLayout(context) {
 
     fun hint() { if (music.track != null && music.playing) face.say(context.getString(R.string.music_hint), 4_000) }
 
-    /** Left and right change the song, held they wind through it, OK pauses, up and down change the pattern. False: not ours. */
+    /** Left and right change the song, held they wind through it, OK pauses, up goes on to the next effect, down changes the pattern. False: not ours. */
     fun key(event: KeyEvent, clocks: Boolean): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         val way = when (event.keyCode) { KeyEvent.KEYCODE_DPAD_RIGHT -> 1; KeyEvent.KEYCODE_DPAD_LEFT -> -1; else -> 0 }
         val first = down && event.repeatCount == 0
+        if (event.keyCode == swallow) { if (!down) swallow = 0; return true }
+        if (unasked && song != null && first && event.keyCode in OURS) { unasked = false; swallow = event.keyCode; hint(); return true }
         if (song == null) {
             if (!clocks || way == 0) return false
             if (first) {
@@ -162,7 +176,12 @@ class Ambient(context: Context) : FrameLayout(context) {
             way != 0 && down -> if (pressed == way) wind(way, event.eventTime)
             way != 0 -> { if (pressed == way) release(way); pressed = 0 }
             event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER -> if (first) toggle()
-            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (first) visual.change(if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> if (first) visual.change()
+            event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> if (first) {
+                prefs.visual = Visual.entries[(prefs.visual.ordinal + 1) % Visual.entries.size]
+                face.say(context.getString(prefs.visual.label))
+                update()
+            }
             else -> return false
         }
         return true
@@ -203,6 +222,7 @@ class Ambient(context: Context) : FrameLayout(context) {
         /** Keys for volume and playback go where they always do. */
         fun elsewhere(event: KeyEvent) = KeyEvent.isMediaSessionKey(event.keyCode) || event.keyCode in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
 
+        private val OURS = listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
         private const val EACH = 100_000L
         /** Dusk, lagoon, ember, forest, orchid. */
         private val RESTS = listOf(
@@ -285,7 +305,9 @@ private class Face(context: Context) : View(context) {
     private fun accentNow() = Tone.mix(accentFrom, accentTo, ((SystemClock.uptimeMillis() - accentAt).toFloat() / accentFor).coerceIn(0f, 1f))
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        shade.shader = LinearGradient(0f, h * 0.55f, 0f, h.toFloat(), 0, 0xD9000000.toInt(), Shader.TileMode.CLAMP)
+        // Dark only where the words are, so that the picture keeps the rest of the lower edge.
+        shade.shader = RadialGradient(0f, 0f, 1f, intArrayOf(0xE0000000.toInt(), 0xB8000000.toInt(), 0), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            .apply { setLocalMatrix(Matrix().apply { setScale(w * 0.60f, h * 0.46f); postTranslate(w * 0.10f, h * 1.02f) }) }
     }
 
     override fun onDraw(canvas: Canvas) {

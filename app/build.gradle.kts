@@ -20,8 +20,8 @@ android {
         // -Plume.targetSdk=29 builds for a TV whose own system overlays are badly packed: Android then
         // refuses every newer app with "resources.arsc ... uncompressed and aligned". See README.
         targetSdk = (findProperty("lume.targetSdk") as String?)?.toInt() ?: 35
-        versionCode = 5
-        versionName = "2.0.0"
+        versionCode = 6
+        versionName = "2.1.0"
         resourceConfigurations += listOf("en", "ru")
     }
 
